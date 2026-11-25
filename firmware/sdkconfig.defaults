@@ -1,0 +1,11 @@
+# Rust + Ed25519 + QR + HTTP client need a generous main task stack
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
+
+# Use 1000 Hz tick rate for smooth 1ms delays
+CONFIG_FREERTOS_HZ=1000
+
+# Enable TLS certificate bundle for HTTPS tunnels (e.g. Cloudflare Quick Tunnel)
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y

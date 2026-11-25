@@ -1,0 +1,22 @@
+skip_local_validator = true
+
+[toolchain]
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.devnet]
+attend_sol = "9DSZQZrQx1BgypkQk6sdDtJzCgdjwpxr8PVzZMePwWv7"
+
+[programs.localnet]
+attend_sol = "9DSZQZrQx1BgypkQk6sdDtJzCgdjwpxr8PVzZMePwWv7"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test"
+
+[hooks]

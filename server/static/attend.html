@@ -1,0 +1,1451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>AttendSol — Hardware-Signed Check-In</title>
+  <script src="https://unpkg.com/@solana/web3.js@1.98.0/lib/index.iife.min.js"
+          onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@solana/web3.js@1.98.0/lib/index.iife.min.js';document.head.appendChild(s);"></script>
+  <style>
+    :root {
+      --bg: #070b12;
+      --bg-elevated: #0f1624;
+      --card: #111827;
+      --card-inner: #0b111d;
+      --border: #222e46;
+      --border-soft: rgba(148, 163, 184, 0.14);
+      --text: #f3f6fc;
+      --muted: #93a3c0;
+      --accent: #14f195;
+      --accent-soft: rgba(20, 241, 149, 0.14);
+      --purple: #9945ff;
+      --purple-soft: rgba(153, 69, 255, 0.16);
+      --warn: #ffb84d;
+      --warn-soft: rgba(255, 184, 77, 0.14);
+      --danger: #ff5c7c;
+      --danger-soft: rgba(255, 92, 124, 0.14);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: max(1rem, env(safe-area-inset-top)) 0.9rem max(1.25rem, env(safe-area-inset-bottom));
+      background:
+        radial-gradient(circle at 18% 0%, rgba(153, 69, 255, 0.24), transparent 46%),
+        radial-gradient(circle at 86% 10%, rgba(20, 241, 149, 0.15), transparent 42%),
+        radial-gradient(circle at 50% 100%, rgba(153, 69, 255, 0.08), transparent 50%),
+        var(--bg);
+    }
+
+    .app-shell {
+      width: 100%;
+      max-width: 440px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+    }
+
+    .card {
+      position: relative;
+      background: linear-gradient(180deg, rgba(20, 28, 46, 0.96), rgba(13, 19, 32, 0.98));
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 1.25rem;
+      box-shadow:
+        0 24px 60px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 2px;
+      background: linear-gradient(90deg, var(--purple), var(--accent));
+      opacity: 0.9;
+      pointer-events: none;
+    }
+
+    /* 1. Mobile App Header */
+    .app-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1.05rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.7rem;
+      min-width: 0;
+    }
+
+    .brand-emblem {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      background: linear-gradient(145deg, rgba(153, 69, 255, 0.22), rgba(20, 241, 149, 0.14));
+      border: 1px solid rgba(153, 69, 255, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 6px 18px rgba(153, 69, 255, 0.2);
+    }
+
+    .brand-text {
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-size: 1.22rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--text);
+    }
+
+    .brand-sub {
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 0.14rem;
+      letter-spacing: 0.01em;
+    }
+
+    .network-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.38rem;
+      padding: 0.32rem 0.68rem;
+      border-radius: 999px;
+      font-size: 0.71rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--accent);
+      background: rgba(20, 241, 149, 0.1);
+      border: 1px solid rgba(20, 241, 149, 0.32);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .network-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+      animation: pulseDot 2s ease-in-out infinite;
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.86); }
+    }
+
+    /* 2. Countdown & Proof Validity Panel */
+    .validity-panel {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 0.9rem;
+      margin-bottom: 1rem;
+    }
+
+    .validity-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.55rem;
+    }
+
+    .validity-label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.38rem;
+    }
+
+    .window-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.62rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      border: 1px solid rgba(20, 241, 149, 0.35);
+      background: var(--accent-soft);
+      color: var(--accent);
+      transition: color 0.25s ease, background 0.25s ease, border-color 0.25s ease;
+    }
+
+    .window-pill.state-mint {
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-color: rgba(20, 241, 149, 0.38);
+    }
+
+    .window-pill.state-amber {
+      color: var(--warn);
+      background: var(--warn-soft);
+      border-color: rgba(255, 184, 77, 0.42);
+    }
+
+    .window-pill.state-red {
+      color: #ff8aa0;
+      background: var(--danger-soft);
+      border-color: rgba(255, 92, 124, 0.45);
+    }
+
+    .bar-wrap {
+      height: 7px;
+      background: #1a2438;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 0.85rem;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+    }
+
+    .bar {
+      height: 100%;
+      width: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--purple), var(--accent));
+      transition: width 0.45s linear, background 0.3s ease;
+    }
+
+    .bar.state-mint {
+      background: linear-gradient(90deg, var(--purple), var(--accent));
+    }
+
+    .bar.state-amber {
+      background: linear-gradient(90deg, #ff9900, var(--warn));
+    }
+
+    .bar.state-red {
+      background: linear-gradient(90deg, #e11d48, var(--danger));
+    }
+
+    /* Compact proof metadata grid */
+    .proof-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+    }
+
+    .proof-chip {
+      background: rgba(18, 26, 42, 0.88);
+      border: 1px solid rgba(41, 56, 84, 0.85);
+      border-radius: 11px;
+      padding: 0.52rem 0.65rem;
+      min-width: 0;
+    }
+
+    .proof-chip.span-2 {
+      grid-column: span 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+    }
+
+    .chip-k {
+      display: block;
+      font-size: 0.66rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 0.2rem;
+    }
+
+    .proof-chip.span-2 .chip-k {
+      margin-bottom: 0;
+      white-space: nowrap;
+    }
+
+    .chip-v {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #e5eefc;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .event-pill-val {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.14rem 0.5rem;
+      border-radius: 999px;
+      background: rgba(153, 69, 255, 0.16);
+      border: 1px solid rgba(153, 69, 255, 0.36);
+      color: #dfd0ff;
+      font-size: 0.78rem;
+    }
+
+    .sig-pill-val {
+      color: #b7f9dc;
+      font-size: 0.76rem;
+      text-align: right;
+      cursor: help;
+    }
+
+    /* 3. 3-Step Visual Progress Stepper */
+    .stepper {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.35rem;
+      margin-bottom: 1.05rem;
+      position: relative;
+      padding: 0.2rem 0;
+    }
+
+    .step {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 0.42rem;
+      z-index: 1;
+    }
+
+    .step:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      top: 15px;
+      left: calc(50% + 18px);
+      right: calc(-50% + 18px);
+      height: 2px;
+      background: #233049;
+      transition: background 0.3s ease;
+      z-index: 0;
+    }
+
+    .step.completed:not(:last-child)::after {
+      background: linear-gradient(90deg, var(--accent), rgba(20, 241, 149, 0.65));
+    }
+
+    .step.active:not(:last-child)::after {
+      background: linear-gradient(90deg, var(--purple), #233049);
+    }
+
+    .step-circle {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.76rem;
+      font-weight: 700;
+      background: #131c2e;
+      border: 1.5px solid #2c3b59;
+      color: var(--muted);
+      position: relative;
+      z-index: 2;
+      transition: all 0.25s ease;
+    }
+
+    .step-label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      color: var(--muted);
+      line-height: 1.2;
+      transition: color 0.25s ease;
+    }
+
+    .step.active .step-circle {
+      background: rgba(153, 69, 255, 0.2);
+      border-color: var(--purple);
+      color: #efe7ff;
+      box-shadow: 0 0 0 4px rgba(153, 69, 255, 0.16), 0 0 14px rgba(153, 69, 255, 0.35);
+      animation: stepPulse 1.5s ease-in-out infinite;
+    }
+
+    .step.active .step-label {
+      color: #e4d4ff;
+    }
+
+    .step.completed .step-circle {
+      background: rgba(20, 241, 149, 0.18);
+      border-color: var(--accent);
+      color: var(--accent);
+      box-shadow: 0 0 12px rgba(20, 241, 149, 0.25);
+    }
+
+    .step.completed .step-label {
+      color: var(--accent);
+    }
+
+    .step.error .step-circle {
+      background: rgba(255, 92, 124, 0.18);
+      border-color: var(--danger);
+      color: #ff9cb0;
+      box-shadow: 0 0 0 4px rgba(255, 92, 124, 0.14);
+    }
+
+    .step.error .step-label {
+      color: #ff9cb0;
+    }
+
+    @keyframes stepPulse {
+      0%, 100% { box-shadow: 0 0 0 3px rgba(153, 69, 255, 0.16), 0 0 12px rgba(153, 69, 255, 0.3); }
+      50% { box-shadow: 0 0 0 6px rgba(153, 69, 255, 0.08), 0 0 18px rgba(20, 241, 149, 0.3); }
+    }
+
+    /* Buttons & Actions */
+    button, .btn-link {
+      width: 100%;
+      padding: 0.94rem 1.05rem;
+      border-radius: 14px;
+      border: none;
+      font-size: 0.96rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.55rem;
+      text-align: center;
+      text-decoration: none;
+      transition: transform 0.12s ease, opacity 0.15s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    button:active:not(:disabled), .btn-link:active {
+      transform: scale(0.985);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--purple) 0%, #5b7cfa 48%, var(--accent) 100%);
+      color: #061017;
+      box-shadow: 0 10px 26px rgba(20, 241, 149, 0.18), 0 4px 16px rgba(153, 69, 255, 0.28);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      opacity: 0.95;
+      box-shadow: 0 12px 30px rgba(20, 241, 149, 0.24), 0 6px 20px rgba(153, 69, 255, 0.34);
+    }
+
+    .btn-secondary {
+      background: #172135;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: #1d2942;
+      border-color: #36486b;
+    }
+
+    .btn-explorer {
+      background: linear-gradient(135deg, rgba(20, 241, 149, 0.95), #10d8a8);
+      color: #051310;
+      box-shadow: 0 10px 24px rgba(20, 241, 149, 0.22);
+    }
+
+    .btn-explorer:hover {
+      opacity: 0.95;
+    }
+
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      font-size: 0.86rem;
+      padding: 0.75rem 1rem;
+    }
+
+    .btn-ghost:hover {
+      color: var(--text);
+      border-color: #384a6e;
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .spinner {
+      width: 16px;
+      height: 16px;
+      border: 2.2px solid rgba(6, 16, 23, 0.28);
+      border-top-color: #061017;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* 5. Mobile Wallet Fallback Sheet */
+    .wallet-sheet {
+      display: none;
+      margin-top: 0.85rem;
+      background: linear-gradient(180deg, rgba(22, 31, 51, 0.92), rgba(14, 20, 34, 0.95));
+      border: 1px solid rgba(153, 69, 255, 0.32);
+      border-radius: 16px;
+      padding: 0.95rem;
+    }
+
+    .wallet-sheet.visible {
+      display: block;
+    }
+
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.35rem;
+    }
+
+    .sheet-badge {
+      font-size: 0.66rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 0.16rem 0.48rem;
+      border-radius: 999px;
+      background: var(--purple-soft);
+      color: #d9bfff;
+      border: 1px solid rgba(153, 69, 255, 0.36);
+    }
+
+    .sheet-title {
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .sheet-desc {
+      font-size: 0.78rem;
+      line-height: 1.45;
+      color: var(--muted);
+      margin-bottom: 0.8rem;
+    }
+
+    .wallet-links {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .btn-phantom {
+      background: linear-gradient(135deg, rgba(171, 159, 242, 0.22), rgba(153, 69, 255, 0.22));
+      border: 1px solid rgba(171, 159, 242, 0.45);
+      color: #efeafd;
+      justify-content: space-between;
+      padding: 0.82rem 0.95rem;
+      font-size: 0.9rem;
+    }
+
+    .btn-phantom:hover {
+      background: linear-gradient(135deg, rgba(171, 159, 242, 0.3), rgba(153, 69, 255, 0.3));
+      border-color: rgba(171, 159, 242, 0.68);
+    }
+
+    .btn-solflare {
+      background: linear-gradient(135deg, rgba(252, 130, 43, 0.18), rgba(255, 184, 77, 0.15));
+      border: 1px solid rgba(255, 184, 77, 0.42);
+      color: #ffefd4;
+      justify-content: space-between;
+      padding: 0.82rem 0.95rem;
+      font-size: 0.9rem;
+    }
+
+    .btn-solflare:hover {
+      background: linear-gradient(135deg, rgba(252, 130, 43, 0.26), rgba(255, 184, 77, 0.22));
+      border-color: rgba(255, 184, 77, 0.66);
+    }
+
+    .wallet-btn-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+
+    .wallet-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .wallet-icon.phantom {
+      background: rgba(171, 159, 242, 0.22);
+      color: #c5baff;
+    }
+
+    .wallet-icon.solflare {
+      background: rgba(255, 184, 77, 0.2);
+      color: #ffc566;
+    }
+
+    .wallet-arrow {
+      font-size: 0.85rem;
+      opacity: 0.8;
+    }
+
+    /* 4. Celebratory Verified Receipt State */
+    .receipt-card {
+      display: none;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(20, 241, 149, 0.18), transparent 62%),
+        var(--card-inner);
+      border: 1.5px solid rgba(20, 241, 149, 0.55);
+      border-radius: 18px;
+      padding: 1.15rem 1rem 1rem;
+      box-shadow: 0 12px 34px rgba(20, 241, 149, 0.12);
+      animation: receiptIn 0.35s cubic-bezier(0.2, 0.9, 0.25, 1) forwards;
+    }
+
+    .receipt-card.visible {
+      display: block;
+    }
+
+    @keyframes receiptIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .receipt-hero {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      margin-bottom: 1rem;
+    }
+
+    .check-badge {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      background: rgba(20, 241, 149, 0.14);
+      border: 1.5px solid rgba(20, 241, 149, 0.5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 0.7rem;
+      box-shadow: 0 0 28px rgba(20, 241, 149, 0.32);
+      animation: badgePop 0.45s cubic-bezier(0.18, 1.25, 0.35, 1) forwards;
+    }
+
+    @keyframes badgePop {
+      0% { transform: scale(0.65); opacity: 0; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+
+    .check-svg path {
+      stroke-dasharray: 48;
+      stroke-dashoffset: 48;
+      animation: drawCheck 0.5s 0.15s ease-out forwards;
+    }
+
+    @keyframes drawCheck {
+      to { stroke-dashoffset: 0; }
+    }
+
+    .receipt-title {
+      font-size: 1.08rem;
+      font-weight: 800;
+      color: #eafff5;
+      letter-spacing: -0.01em;
+    }
+
+    .receipt-sub {
+      font-size: 0.78rem;
+      color: #9beac7;
+      margin-top: 0.18rem;
+    }
+
+    .receipt-rows {
+      background: rgba(13, 20, 34, 0.85);
+      border: 1px solid rgba(20, 241, 149, 0.22);
+      border-radius: 13px;
+      padding: 0.65rem 0.75rem;
+      margin-bottom: 0.9rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .receipt-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      font-size: 0.8rem;
+    }
+
+    .receipt-row + .receipt-row {
+      padding-top: 0.5rem;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+    }
+
+    .receipt-k {
+      color: var(--muted);
+      font-size: 0.74rem;
+      white-space: nowrap;
+    }
+
+    .receipt-v {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text);
+      font-weight: 600;
+      text-align: right;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .receipt-count {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.14rem 0.55rem;
+      border-radius: 999px;
+      background: rgba(20, 241, 149, 0.16);
+      border: 1px solid rgba(20, 241, 149, 0.4);
+      color: var(--accent);
+      font-weight: 800;
+      font-size: 0.84rem;
+    }
+
+    .wallet-copy-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.42rem;
+      min-width: 0;
+      max-width: 68%;
+    }
+
+    .wallet-copy-addr {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.76rem;
+      color: #dbe7fc;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .btn-copy {
+      width: auto;
+      padding: 0.24rem 0.54rem;
+      border-radius: 7px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      background: #1a253b;
+      color: #cfe0ff;
+      border: 1px solid #304163;
+      flex-shrink: 0;
+    }
+
+    .btn-copy:hover {
+      background: #23314f;
+      border-color: #465d8a;
+    }
+
+    .btn-copy.copied {
+      background: rgba(20, 241, 149, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .receipt-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    /* Status Box */
+    .status {
+      padding: 0.8rem 0.9rem;
+      border-radius: 13px;
+      font-size: 0.82rem;
+      line-height: 1.45;
+      margin-top: 0.8rem;
+      display: none;
+      word-break: break-word;
+    }
+
+    .status.ok {
+      display: block;
+      background: rgba(20, 241, 149, 0.12);
+      border: 1px solid rgba(20, 241, 149, 0.4);
+      color: #bffce0;
+    }
+
+    .status.err {
+      display: block;
+      background: rgba(255, 92, 124, 0.12);
+      border: 1px solid rgba(255, 92, 124, 0.42);
+      color: #ffd1db;
+    }
+
+    .status.info {
+      display: block;
+      background: rgba(153, 69, 255, 0.12);
+      border: 1px solid rgba(153, 69, 255, 0.4);
+      color: #e4d5ff;
+    }
+
+    .status a {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .footer-note {
+      text-align: center;
+      font-size: 0.72rem;
+      color: #6d7f9f;
+      letter-spacing: 0.01em;
+      padding: 0 0.5rem;
+    }
+
+    .footer-note a {
+      color: #93a9d1;
+      text-decoration: none;
+    }
+
+    .footer-note a:hover {
+      color: var(--accent);
+    }
+
+    @media (max-width: 375px) {
+      .card { padding: 1rem; border-radius: 20px; }
+      .brand-title { font-size: 1.1rem; }
+      .step-label { font-size: 0.66rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-shell">
+    <section class="card" aria-label="AttendSol Physical Check-In">
+      <!-- 1. Mobile App Header -->
+      <header class="app-header">
+        <div class="brand">
+          <div class="brand-emblem" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="attendSolGrad" x1="3" y1="3" x2="25" y2="25" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#9945FF" />
+                  <stop offset="55%" stop-color="#58A6FF" />
+                  <stop offset="100%" stop-color="#14F195" />
+                </linearGradient>
+              </defs>
+              <path d="M14 2.5L24.5 7.5V14.8C24.5 20.1 20.1 24.3 14 25.8C7.9 24.3 3.5 20.1 3.5 14.8V7.5L14 2.5Z"
+                    stroke="url(#attendSolGrad)" stroke-width="2" fill="rgba(20,241,149,0.06)" />
+              <path d="M9.5 11.2L11.2 9.5H18.8L17.1 11.2H9.5Z" fill="#9945FF" />
+              <path d="M18.8 14.8L17.1 13.1H9.5L11.2 14.8H18.8Z" fill="#58A6FF" />
+              <path d="M9.5 18.4L11.2 16.7H18.8L17.1 18.4H9.5Z" fill="#14F195" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1 class="brand-title">AttendSol</h1>
+            <div class="brand-sub">Hardware-Signed Check-In</div>
+          </div>
+        </div>
+        <div class="network-pill">
+          <span class="network-dot" aria-hidden="true"></span>
+          <span>Solana Devnet</span>
+        </div>
+      </header>
+
+      <!-- 2. Dynamic Countdown & QR Validity Header -->
+      <div class="validity-panel">
+        <div class="validity-head">
+          <span class="validity-label">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+              <path d="M14 14h3v3h-3zM20 14v3h-3M14 20h7"></path>
+            </svg>
+            ESP32-S3 QR Proof
+          </span>
+          <span class="window-pill state-mint" id="windowPill">Claim Window: --</span>
+        </div>
+
+        <div class="bar-wrap" role="progressbar" aria-label="Single-use QR scan claim window remaining" aria-valuemin="0" aria-valuemax="15" aria-valuenow="15" id="timerBarWrap">
+          <div class="bar state-mint" id="timerBar"></div>
+        </div>
+
+        <div class="proof-grid">
+          <div class="proof-chip">
+            <span class="chip-k">Event</span>
+            <span class="chip-v event-pill-val" id="mEvent">&mdash;</span>
+          </div>
+          <div class="proof-chip">
+            <span class="chip-k">Nonce</span>
+            <span class="chip-v" id="mNonce">&mdash;</span>
+          </div>
+          <div class="proof-chip span-2">
+            <span class="chip-k">Hardware Ed25519 Sig</span>
+            <span class="chip-v sig-pill-val" id="mSig" title="">&mdash;</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. 3-Step Visual Progress Stepper -->
+      <div class="stepper" aria-label="Check-in progress">
+        <div class="step" id="step1">
+          <div class="step-circle" id="step1Circle">1</div>
+          <div class="step-label">1. Hardware Sig</div>
+        </div>
+        <div class="step" id="step2">
+          <div class="step-circle" id="step2Circle">2</div>
+          <div class="step-label">2. Wallet Sign</div>
+        </div>
+        <div class="step" id="step3">
+          <div class="step-circle" id="step3Circle">3</div>
+          <div class="step-label">3. On-Chain</div>
+        </div>
+      </div>
+
+      <!-- Primary Wallet Action Area -->
+      <div id="walletActions">
+        <button id="btnCheckIn" type="button" class="btn-primary">
+          <span id="btnCheckInText">Connect Wallet &amp; Check In</span>
+        </button>
+      </div>
+
+      <!-- 5. Polished Mobile Wallet Fallback Sheet -->
+      <div id="mobileFallback" class="wallet-sheet" aria-label="Mobile wallet deep links">
+        <div class="sheet-head">
+          <span class="sheet-badge">Mobile Browser</span>
+          <span class="sheet-title">Open in a Solana Wallet</span>
+        </div>
+        <p class="sheet-desc">
+          Standard camera browsers don&rsquo;t inject a Solana wallet. Tap below to open this hardware-signed check-in inside your wallet app:
+        </p>
+        <div class="wallet-links">
+          <a id="phantomDeepLink" class="btn-link btn-phantom" href="#">
+            <span class="wallet-btn-left">
+              <span class="wallet-icon phantom" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 2C6.48 2 2 6.62 2 12.24c0 3.74 2.02 6.84 5.14 7.72.92.26 1.88-.18 2.46-.84.3-.34.86-.32 1.12.06.56.82 1.56 1.32 2.66 1.16 4.78-.7 8.62-5.16 8.62-10.34C22 5.42 17.64 2 12 2zm-2.4 9.5a1.45 1.45 0 1 1 0-2.9 1.45 1.45 0 0 1 0 2.9zm4.8 0a1.45 1.45 0 1 1 0-2.9 1.45 1.45 0 0 1 0 2.9z"/>
+                </svg>
+              </span>
+              <span>Open in Phantom Mobile App</span>
+            </span>
+            <span class="wallet-arrow" aria-hidden="true">&rarr;</span>
+          </a>
+          <a id="solflareDeepLink" class="btn-link btn-solflare" href="#">
+            <span class="wallet-btn-left">
+              <span class="wallet-icon solflare" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="4"></circle>
+                  <path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"></path>
+                </svg>
+              </span>
+              <span>Open in Solflare Mobile App</span>
+            </span>
+            <span class="wallet-arrow" aria-hidden="true">&rarr;</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- 4. Celebratory Verified Receipt State -->
+      <div id="receiptCard" class="receipt-card" aria-live="polite">
+        <div class="receipt-hero">
+          <div class="check-badge" aria-hidden="true">
+            <svg class="check-svg" width="30" height="30" viewBox="0 0 32 32" fill="none">
+              <path d="M7.5 16.5L13.5 22.5L25 10" stroke="#14F195" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+          <div class="receipt-title">On-Chain Attendance Receipt</div>
+          <div class="receipt-sub">Verified via ESP32-S3 Ed25519 + Solana Devnet</div>
+        </div>
+
+        <div class="receipt-rows">
+          <div class="receipt-row">
+            <span class="receipt-k">Event ID</span>
+            <span class="receipt-v" id="rEvent">&mdash;</span>
+          </div>
+          <div class="receipt-row">
+            <span class="receipt-k">Attendee Wallet</span>
+            <span class="wallet-copy-group">
+              <span class="wallet-copy-addr" id="rWallet" title="">&mdash;</span>
+              <button id="btnCopyWallet" type="button" class="btn-copy" data-copy-text="">Copy</button>
+            </span>
+          </div>
+          <div class="receipt-row">
+            <span class="receipt-k">Attendee Count</span>
+            <span class="receipt-count" id="rCount">#0</span>
+          </div>
+        </div>
+
+        <div class="receipt-actions">
+          <a id="rExplorerLink" class="btn-link btn-explorer" href="#" target="_blank" rel="noopener">
+            <span>View Proof on Solana Explorer &nearr;</span>
+          </a>
+          <a class="btn-link btn-ghost" href="/">
+            <span>Open Live Dashboard</span>
+          </a>
+        </div>
+      </div>
+
+      <div id="statusBox" class="status" role="status" aria-live="polite"></div>
+    </section>
+
+    <div class="footer-note">
+      ESP32-S3 Single-Use Ed25519 QR &rarr; Solana Anchor PDA &middot; <a href="/">Dashboard</a>
+    </div>
+  </main>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const eventId = params.get('e') || '';
+    const ts = Number(params.get('t') || '0');
+    const nonceStr = params.get('n') || '';
+    const sig = params.get('s') || params.get('sig') || '';
+
+    const MAX_AGE = 15;
+    const statusBox = document.getElementById('statusBox');
+    const btnCheckIn = document.getElementById('btnCheckIn');
+    const btnCheckInText = document.getElementById('btnCheckInText');
+    const walletActions = document.getElementById('walletActions');
+    const mobileFallback = document.getElementById('mobileFallback');
+    const receiptCard = document.getElementById('receiptCard');
+    const windowPill = document.getElementById('windowPill');
+    const timerBar = document.getElementById('timerBar');
+    const timerBarWrap = document.getElementById('timerBarWrap');
+    const btnCopyWallet = document.getElementById('btnCopyWallet');
+
+    let isSubmitting = false;
+    let qrClaimed = false;
+    let qrConflict = false;
+    let payloadValid = Boolean(eventId && Number.isFinite(ts) && ts > 0 && nonceStr && sig);
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      }[c]));
+    }
+
+    function safeUrl(u) {
+      const s = String(u ?? '');
+      return (s.startsWith('https://') || s.startsWith('http://')) ? s : '#';
+    }
+
+    function shortKey(k) {
+      const s = String(k ?? '');
+      if (s.length <= 14) return s;
+      return s.slice(0, 6) + '...' + s.slice(-6);
+    }
+
+    async function parseJsonSafe(res) {
+      const text = await res.text();
+      try {
+        return text ? JSON.parse(text) : {};
+      } catch (_) {
+        return { error: text || `HTTP ${res.status}` };
+      }
+    }
+
+    function setStatus(kind, html) {
+      if (!kind) {
+        statusBox.className = 'status';
+        statusBox.innerHTML = '';
+        return;
+      }
+      statusBox.className = 'status ' + kind;
+      statusBox.innerHTML = html;
+    }
+
+    function setButtonState(loading, label) {
+      if (loading) {
+        btnCheckIn.disabled = true;
+        btnCheckIn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${esc(label)}</span>`;
+      } else {
+        btnCheckIn.innerHTML = `<span id="btnCheckInText">${esc(label)}</span>`;
+      }
+    }
+
+    function setStepState(stepNum, state) {
+      const el = document.getElementById('step' + stepNum);
+      const circle = document.getElementById('step' + stepNum + 'Circle');
+      if (!el || !circle) return;
+
+      el.classList.remove('active', 'completed', 'error');
+      if (state === 'completed') {
+        el.classList.add('completed');
+        circle.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
+      } else if (state === 'error') {
+        el.classList.add('error');
+        circle.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+      } else {
+        if (state === 'active') {
+          el.classList.add('active');
+        }
+        circle.textContent = String(stepNum);
+      }
+    }
+
+    function resetStepper() {
+      setStepState(1, 'idle');
+      setStepState(2, 'idle');
+      setStepState(3, 'idle');
+    }
+
+    function flashCopied(btnEl) {
+      if (!btnEl) return;
+      if (!btnEl.dataset.origLabel) {
+        btnEl.dataset.origLabel = btnEl.textContent;
+      }
+      if (btnEl._copyTimer) {
+        clearTimeout(btnEl._copyTimer);
+      }
+      btnEl.textContent = 'Copied!';
+      btnEl.classList.add('copied');
+      btnEl._copyTimer = setTimeout(() => {
+        btnEl.textContent = btnEl.dataset.origLabel || 'Copy';
+        btnEl.classList.remove('copied');
+        btnEl._copyTimer = null;
+      }, 1500);
+    }
+
+    async function copyText(text, btnEl) {
+      const value = String(text ?? '');
+      if (!value) return false;
+
+      let copied = false;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(value);
+          copied = true;
+        } catch (_) {
+          copied = false;
+        }
+      }
+
+      if (!copied) {
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try {
+          copied = document.execCommand('copy');
+        } catch (_) {
+          copied = false;
+        }
+        document.body.removeChild(ta);
+      }
+
+      if (copied && btnEl) {
+        flashCopied(btnEl);
+      }
+      return copied;
+    }
+
+    function detectProvider() {
+      if (window.phantom && window.phantom.solana && window.phantom.solana.isPhantom) {
+        return { name: 'Phantom', provider: window.phantom.solana };
+      }
+      if (window.solflare && window.solflare.isSolflare) {
+        return { name: 'Solflare', provider: window.solflare };
+      }
+      if (window.solana) {
+        return { name: 'Solana Wallet', provider: window.solana };
+      }
+      return null;
+    }
+
+    function refreshWalletAvailability() {
+      if (btnCheckIn.dataset.done === '1') return;
+      const detected = detectProvider();
+      if (detected) {
+        mobileFallback.classList.remove('visible');
+        if (!isSubmitting) {
+          const label = `Connect ${detected.name} & Check In`;
+          const textEl = document.getElementById('btnCheckInText');
+          if (textEl) textEl.textContent = label;
+        }
+      } else {
+        mobileFallback.classList.add('visible');
+      }
+    }
+
+    // Populate proof metadata grid
+    const mEventEl = document.getElementById('mEvent');
+    const mNonceEl = document.getElementById('mNonce');
+    const mSigEl = document.getElementById('mSig');
+
+    mEventEl.textContent = eventId || 'Missing';
+    mEventEl.title = eventId || '';
+    mNonceEl.textContent = nonceStr || 'Missing';
+    mNonceEl.title = nonceStr || '';
+    mSigEl.textContent = sig ? (sig.slice(0, 10) + '...' + sig.slice(-6)) : 'Missing';
+    mSigEl.title = sig || 'Missing signature';
+
+    // Mobile wallet deep links
+    const currentUrl = encodeURIComponent(window.location.href);
+    const refUrl = encodeURIComponent(window.location.origin);
+    document.getElementById('phantomDeepLink').href = `https://phantom.app/ul/browse/${currentUrl}?ref=${refUrl}`;
+    document.getElementById('solflareDeepLink').href = `https://solflare.com/ul/v1/browse/${currentUrl}?ref=${refUrl}`;
+
+    if (!payloadValid) {
+      btnCheckIn.disabled = true;
+      setStepState(1, 'error');
+      windowPill.className = 'window-pill state-red';
+      windowPill.textContent = 'Claim Window: Invalid';
+      timerBar.className = 'bar state-red';
+      timerBar.style.width = '0%';
+      setStatus('err', 'Incomplete QR payload. Please scan a valid AttendSol QR code from the ESP32-S3 display.');
+    }
+
+    refreshWalletAvailability();
+    window.addEventListener('load', refreshWalletAvailability);
+    setTimeout(refreshWalletAvailability, 600);
+
+    function getRemainingSeconds() {
+      if (!Number.isFinite(ts) || ts <= 0) return 0;
+      const now = Math.floor(Date.now() / 1000);
+      return Math.max(0, MAX_AGE - (now - ts));
+    }
+
+    function updateTimer() {
+      if (!payloadValid) return;
+      if (btnCheckIn.dataset.done === '1') {
+        windowPill.className = 'window-pill state-mint';
+        windowPill.textContent = 'Verified On-Chain';
+        timerBar.className = 'bar state-mint';
+        timerBar.style.width = '100%';
+        timerBarWrap.setAttribute('aria-valuenow', String(MAX_AGE));
+        return;
+      }
+
+      if (qrConflict) {
+        windowPill.className = 'window-pill state-red';
+        windowPill.textContent = 'Nonce Used / Locked';
+        timerBar.className = 'bar state-red';
+        timerBar.style.width = '0%';
+        timerBarWrap.setAttribute('aria-valuenow', '0');
+        return;
+      }
+
+      if (qrClaimed) {
+        windowPill.className = 'window-pill state-mint';
+        windowPill.textContent = 'Claimed (Single-Use)';
+        timerBar.className = 'bar state-mint';
+        timerBar.style.width = '100%';
+        timerBarWrap.setAttribute('aria-valuenow', String(MAX_AGE));
+        return;
+      }
+
+      const left = getRemainingSeconds();
+      const pct = Math.max(0, Math.min(100, (left / MAX_AGE) * 100));
+      let stateClass = 'state-mint';
+      if (left <= 3) {
+        stateClass = 'state-red';
+      } else if (left <= 8) {
+        stateClass = 'state-amber';
+      }
+
+      windowPill.className = 'window-pill ' + stateClass;
+      windowPill.textContent = left > 0 ? `Claim Window: ${left}s` : 'Claim Window: Expired';
+      timerBar.className = 'bar ' + stateClass;
+      timerBar.style.width = `${pct}%`;
+      timerBarWrap.setAttribute('aria-valuenow', String(left));
+
+      if (left === 0 && !isSubmitting) {
+        btnCheckIn.disabled = true;
+        setStepState(1, 'error');
+        setStatus('err', 'QR scan window (15s) expired. Please scan the refreshed QR on the ESP32-S3 display.');
+      }
+    }
+
+    updateTimer();
+    setInterval(updateTimer, 500);
+
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function bytesToB64(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    function showVerifiedReceipt(attendeeWallet, count, explorerUrl) {
+      walletActions.style.display = 'none';
+      mobileFallback.classList.remove('visible');
+      setStatus('', '');
+
+      const rEvent = document.getElementById('rEvent');
+      const rWallet = document.getElementById('rWallet');
+      const rCount = document.getElementById('rCount');
+      const rExplorerLink = document.getElementById('rExplorerLink');
+
+      rEvent.textContent = eventId;
+      rWallet.textContent = shortKey(attendeeWallet);
+      rWallet.title = attendeeWallet;
+      btnCopyWallet.dataset.copyText = attendeeWallet;
+      rCount.textContent = `#${count}`;
+      rExplorerLink.href = safeUrl(explorerUrl);
+
+      receiptCard.classList.add('visible');
+      updateTimer();
+    }
+
+    btnCopyWallet.addEventListener('click', () => {
+      copyText(btnCopyWallet.dataset.copyText || '', btnCopyWallet);
+    });
+
+    btnCheckIn.addEventListener('click', async () => {
+      if (!payloadValid || isSubmitting || qrConflict || btnCheckIn.dataset.done === '1') return;
+
+      const detected = detectProvider();
+      if (!detected) {
+        mobileFallback.classList.add('visible');
+        setStatus('info', 'No browser wallet detected here. Tap <b>Open in Phantom Mobile App</b> or <b>Open in Solflare Mobile App</b> below (requires HTTPS URL).');
+        return;
+      }
+
+      isSubmitting = true;
+      let activeStep = 1;
+      resetStepper();
+      setStepState(1, 'active');
+
+      try {
+        setButtonState(true, `Connecting ${detected.name}...`);
+        setStatus('info', `Connecting to ${esc(detected.name)}...`);
+        const conn = await detected.provider.connect();
+        const pk = (conn && conn.publicKey) || detected.provider.publicKey;
+        if (!pk) {
+          throw new Error('Wallet did not return a public key.');
+        }
+        const attendee = pk.toString();
+
+        setButtonState(true, 'Verifying Hardware Sig...');
+        setStatus('info', 'Verifying ESP32-S3 hardware Ed25519 signature &amp; locking single-use nonce...');
+        const prepRes = await fetch('/api/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            e: eventId,
+            t: ts,
+            n: nonceStr,
+            s: sig,
+            attendee
+          })
+        });
+        const prep = await parseJsonSafe(prepRes);
+        if (!prepRes.ok) {
+          qrClaimed = false;
+          if (prepRes.status === 409) {
+            qrConflict = true;
+            updateTimer();
+          }
+          throw new Error(prep.error || 'Failed to prepare transaction');
+        }
+
+        qrClaimed = true;
+        updateTimer();
+
+        if (!window.solanaWeb3) {
+          throw new Error('Failed to load @solana/web3.js from CDN. Check internet connection.');
+        }
+
+        setStepState(1, 'completed');
+        activeStep = 2;
+        setStepState(2, 'active');
+        setButtonState(true, 'Approve in Wallet...');
+        setStatus('info', `Single-use nonce locked to your wallet. Please approve the attendance transaction in ${esc(detected.name)} (Solana Devnet)...`);
+
+        const tx = window.solanaWeb3.Transaction.from(b64ToBytes(prep.transaction_b64));
+        const signedTx = await detected.provider.signTransaction(tx);
+        const signedB64 = bytesToB64(signedTx.serialize());
+
+        setStepState(2, 'completed');
+        activeStep = 3;
+        setStepState(3, 'active');
+        setButtonState(true, 'Confirming On-Chain...');
+        setStatus('info', 'Broadcasting to Solana Devnet &amp; waiting for confirmation...');
+
+        const subRes = await fetch('/api/submit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ signed_tx_b64: signedB64 })
+        });
+        const sub = await parseJsonSafe(subRes);
+        if (!subRes.ok) {
+          if (subRes.status === 409) {
+            qrClaimed = false;
+            qrConflict = true;
+            updateTimer();
+          }
+          throw new Error(sub.error || 'Transaction failed on Solana Devnet');
+        }
+
+        setStepState(3, 'completed');
+        btnCheckIn.dataset.done = '1';
+        isSubmitting = false;
+
+        const confirmedAttendee = sub.attendee || attendee;
+        const confirmedCount = (sub.count !== undefined && sub.count !== null) ? sub.count : 1;
+        showVerifiedReceipt(confirmedAttendee, confirmedCount, sub.explorer_url);
+      } catch (err) {
+        console.error(err);
+        isSubmitting = false;
+        setStepState(activeStep, 'error');
+
+        const remaining = getRemainingSeconds();
+        const defaultLabel = detected ? `Connect ${detected.name} & Check In` : 'Connect Wallet & Check In';
+        setButtonState(false, defaultLabel);
+        btnCheckIn.disabled = qrConflict || (!qrClaimed && remaining === 0);
+
+        setStatus('err', esc(err && err.message ? err.message : String(err)));
+      }
+    });
+  </script>
+</body>
+</html>

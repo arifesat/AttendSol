@@ -1,0 +1,30 @@
+# Rust / Cargo
+**/target/
+Cargo.lock
+
+# Anchor / Solana
+program/.anchor/
+program/test-ledger/
+program/node_modules/
+program/.DS_Store
+**/*.keypair.json
+*-keypair.json
+
+# Server secrets & env
+.env
+server/.env
+.active_event.json
+server/.active_event.json
+
+# Firmware secrets & build artifacts
+firmware/cfg.toml
+firmware/.embuild/
+firmware/.pio/
+firmware/sdkconfig
+firmware/sdkconfig.old
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

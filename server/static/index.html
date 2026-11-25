@@ -1,0 +1,3657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AttendSol — Solana Hardware Proof of Attendance Console</title>
+  <script src="https://unpkg.com/@solana/web3.js@1.98.0/lib/index.iife.min.js"
+          onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@solana/web3.js@1.98.0/lib/index.iife.min.js';document.head.appendChild(s);"></script>
+  <style>
+    :root {
+      --bg: #070a11;
+      --bg-elevated: #0c111d;
+      --sidebar: #0a0f1a;
+      --card: #101726;
+      --card-hover: #141d30;
+      --card-inner: #090e18;
+      --border: #1e2940;
+      --border-strong: #2d3c5c;
+      --text: #f3f6fc;
+      --text-soft: #d2dcf0;
+      --muted: #8b9bb9;
+      --accent: #14f195;
+      --accent-dim: rgba(20, 241, 149, 0.12);
+      --purple: #9945ff;
+      --purple-dim: rgba(153, 69, 255, 0.14);
+      --cyan: #00d1ff;
+      --danger: #ff5c7c;
+      --danger-dim: rgba(255, 92, 124, 0.12);
+      --warn: #ffb84d;
+      --warn-dim: rgba(255, 184, 77, 0.13);
+      --radius-sm: 8px;
+      --radius: 14px;
+      --radius-lg: 18px;
+      --sidebar-w: 256px;
+      --header-h: 72px;
+      --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.28);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.45;
+    }
+
+    body {
+      background-image:
+        radial-gradient(ellipse 60% 45% at 88% -5%, rgba(153, 69, 255, 0.16), transparent 60%),
+        radial-gradient(ellipse 50% 40% at 15% -10%, rgba(20, 241, 149, 0.10), transparent 55%);
+      background-attachment: fixed;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* App Shell Layout */
+    .app-shell {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      background: rgba(10, 15, 26, 0.92);
+      backdrop-filter: blur(16px);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      z-index: 40;
+      padding: 1.25rem 0.9rem;
+    }
+
+    .sidebar-brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.25rem 0.5rem 1rem;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 1rem;
+    }
+
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 11px;
+      background: linear-gradient(135deg, rgba(153, 69, 255, 0.22), rgba(20, 241, 149, 0.18));
+      border: 1px solid rgba(20, 241, 149, 0.3);
+      box-shadow: 0 0 20px rgba(20, 241, 149, 0.12);
+    }
+
+    .brand-title {
+      font-size: 1.12rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: var(--text);
+      line-height: 1.15;
+    }
+
+    .brand-sub {
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .cluster-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      margin: 0 0.4rem 1rem;
+      padding: 0.38rem 0.7rem;
+      border-radius: 999px;
+      background: rgba(153, 69, 255, 0.12);
+      border: 1px solid rgba(153, 69, 255, 0.32);
+      color: #d7beff;
+      font-size: 0.74rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      width: fit-content;
+    }
+
+    .cluster-chip-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    .nav-section-label {
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #60708f;
+      padding: 0.25rem 0.65rem 0.45rem;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      flex: 1;
+    }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 0.72rem;
+      padding: 0.68rem 0.75rem;
+      border-radius: 11px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      font-weight: 500;
+      text-decoration: none;
+      border: 1px solid transparent;
+      transition: background 0.16s, color 0.16s, border-color 0.16s;
+      position: relative;
+      cursor: pointer;
+    }
+
+    .nav-item:hover {
+      background: rgba(255, 255, 255, 0.035);
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    .nav-item.active {
+      background: linear-gradient(90deg, rgba(20, 241, 149, 0.12), rgba(153, 69, 255, 0.08));
+      border-color: rgba(20, 241, 149, 0.28);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .nav-item.active .nav-icon {
+      color: var(--accent);
+    }
+
+    .nav-icon {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      color: #7485a5;
+      transition: color 0.16s;
+    }
+
+    .nav-label {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warn);
+      box-shadow: 0 0 8px rgba(255, 184, 77, 0.7);
+      flex-shrink: 0;
+    }
+
+    .nav-pulse-dot.live {
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+      animation: pulseGlow 2s infinite;
+    }
+
+    .nav-count-badge {
+      font-size: 0.7rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      padding: 0.12rem 0.48rem;
+      border-radius: 999px;
+      background: #182236;
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      min-width: 24px;
+      text-align: center;
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .sync-card {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.75rem;
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+
+    .sync-card-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+    }
+
+    .sync-card-title {
+      color: var(--text-soft);
+      font-weight: 600;
+      font-size: 0.75rem;
+    }
+
+    /* Main Column */
+    .main-col {
+      margin-left: var(--sidebar-w);
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    /* Top Header Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      min-height: var(--header-h);
+      background: rgba(7, 10, 17, 0.84);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+      padding: 0.85rem 1.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      min-width: 0;
+    }
+
+    .mobile-brand-mark {
+      display: none;
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, rgba(153, 69, 255, 0.22), rgba(20, 241, 149, 0.18));
+      border: 1px solid rgba(20, 241, 149, 0.3);
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .page-title {
+      font-size: 1.18rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      line-height: 1.2;
+    }
+
+    .page-subtitle {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.4rem 0.78rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--warn);
+      white-space: nowrap;
+    }
+
+    .status-pill.live {
+      background: rgba(20, 241, 149, 0.10);
+      border-color: rgba(20, 241, 149, 0.38);
+      color: var(--accent);
+    }
+
+    .status-pill.standby {
+      background: rgba(255, 184, 77, 0.10);
+      border-color: rgba(255, 184, 77, 0.38);
+      color: var(--warn);
+    }
+
+    .status-pill-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .status-pill.live .status-pill-dot {
+      box-shadow: 0 0 8px var(--accent);
+      animation: pulseGlow 2s infinite;
+    }
+
+    /* Wallet Control in Header */
+    .wallet-cluster {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .wallet-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.46rem 0.85rem;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: #141d30;
+      color: var(--text);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.12s;
+    }
+
+    .wallet-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: #19243b;
+    }
+
+    .wallet-btn.connected {
+      border-color: rgba(20, 241, 149, 0.35);
+      background: rgba(20, 241, 149, 0.08);
+    }
+
+    .wallet-btn-addr {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--text);
+    }
+
+    .wallet-admin-tag {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 0.12rem 0.45rem;
+      border-radius: 999px;
+      background: rgba(20, 241, 149, 0.18);
+      color: var(--accent);
+      border: 1px solid rgba(20, 241, 149, 0.4);
+    }
+
+    .wallet-admin-tag.non-admin {
+      background: rgba(255, 184, 77, 0.16);
+      color: var(--warn);
+      border-color: rgba(255, 184, 77, 0.4);
+    }
+
+    .btn-icon-only {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 9px;
+      background: #141d30;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 0.15s, border-color 0.15s, background 0.15s;
+    }
+
+    .btn-icon-only:hover:not(:disabled) {
+      color: var(--text);
+      border-color: var(--border-strong);
+      background: #1a263f;
+    }
+
+    /* Main Content Container */
+    .main-content {
+      flex: 1;
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 1.5rem 1.75rem 3rem;
+    }
+
+    .view-panel {
+      display: none;
+      animation: viewIn 0.2s ease-out;
+    }
+
+    .view-panel.active {
+      display: block;
+    }
+
+    @keyframes viewIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(1.18); }
+    }
+
+    /* Common Card & UI Primitives */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      box-shadow: var(--shadow-card);
+    }
+
+    .card + .card,
+    .section-gap {
+      margin-top: 1.25rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+
+    .card-title {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--text);
+      letter-spacing: -0.01em;
+    }
+
+    .card-eyebrow {
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+    }
+
+    /* Hero Banners */
+    .hero-live {
+      position: relative;
+      overflow: hidden;
+      border-radius: var(--radius-lg);
+      padding: 1.5rem 1.65rem;
+      background:
+        linear-gradient(125deg, rgba(20, 241, 149, 0.14) 0%, rgba(16, 23, 38, 0.96) 45%, rgba(153, 69, 255, 0.15) 100%);
+      border: 1px solid rgba(20, 241, 149, 0.32);
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.25rem;
+      flex-wrap: wrap;
+      margin-bottom: 1.25rem;
+    }
+
+    .hero-live-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 0.45rem;
+    }
+
+    .hero-live-ring {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px rgba(20, 241, 149, 0.2), 0 0 14px var(--accent);
+      animation: pulseGlow 1.8s infinite;
+    }
+
+    .hero-live-title {
+      font-size: 1.85rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      font-family: var(--mono);
+      color: var(--text);
+      line-height: 1.15;
+    }
+
+    .hero-live-sub {
+      color: var(--muted);
+      font-size: 0.86rem;
+      margin-top: 0.35rem;
+    }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .hero-standby {
+      border-radius: var(--radius-lg);
+      padding: 2.5rem 1.75rem;
+      text-align: center;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(255, 184, 77, 0.12), transparent 60%),
+        linear-gradient(180deg, #111829 0%, #0d1321 100%);
+      border: 1px dashed rgba(255, 184, 77, 0.38);
+      margin-bottom: 1.25rem;
+    }
+
+    .standby-emblem {
+      width: 58px;
+      height: 58px;
+      border-radius: 16px;
+      margin: 0 auto 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 184, 77, 0.12);
+      border: 1px solid rgba(255, 184, 77, 0.35);
+      color: var(--warn);
+    }
+
+    .hero-standby h2 {
+      font-size: 1.4rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 0.5rem;
+    }
+
+    .hero-standby p {
+      color: var(--muted);
+      font-size: 0.9rem;
+      max-width: 520px;
+      margin: 0 auto 1.35rem;
+    }
+
+    .hero-standby-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.1rem 1.2rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-width: 0;
+    }
+
+    .kpi-card.highlight {
+      border-color: rgba(20, 241, 149, 0.28);
+      background: linear-gradient(180deg, rgba(20, 241, 149, 0.06), var(--card) 55%);
+    }
+
+    .kpi-value-big {
+      font-size: 2.35rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      margin-top: 0.45rem;
+    }
+
+    .kpi-value-mono {
+      font-family: var(--mono);
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--text);
+      margin-top: 0.5rem;
+      word-break: break-all;
+    }
+
+    .kpi-sub {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 0.45rem;
+    }
+
+    .pda-inline-row {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      margin-top: 0.5rem;
+      min-width: 0;
+    }
+
+    .pda-inline-row a {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* Buttons */
+    button, .btn-link {
+      font-family: inherit;
+      border: none;
+      border-radius: 10px;
+      padding: 0.6rem 1rem;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      transition: opacity 0.15s, border-color 0.15s, color 0.15s, background 0.15s, transform 0.1s;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+
+    button:active:not(:disabled), .btn-link:active {
+      transform: translateY(1px);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--purple), var(--accent));
+      color: #061018;
+      font-weight: 700;
+      box-shadow: 0 6px 18px rgba(20, 241, 149, 0.18);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      opacity: 0.94;
+      text-decoration: none;
+    }
+
+    .btn-secondary {
+      background: #172136;
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: #1e2b45;
+      border-color: #3f527a;
+      text-decoration: none;
+    }
+
+    .btn-accent-outline {
+      background: rgba(20, 241, 149, 0.1);
+      color: var(--accent);
+      border: 1px solid rgba(20, 241, 149, 0.36);
+    }
+
+    .btn-accent-outline:hover:not(:disabled) {
+      background: rgba(20, 241, 149, 0.18);
+    }
+
+    .btn-danger {
+      background: rgba(255, 92, 124, 0.14);
+      color: #ff8aa0;
+      border: 1px solid rgba(255, 92, 124, 0.44);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(255, 92, 124, 0.24);
+      color: #ffd6de;
+    }
+
+    .btn-sm {
+      padding: 0.42rem 0.72rem;
+      font-size: 0.77rem;
+      border-radius: 8px;
+    }
+
+    .btn-copy {
+      background: #151e31;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 0.24rem 0.52rem;
+      font-size: 0.71rem;
+      font-weight: 600;
+      border-radius: 6px;
+      line-height: 1.2;
+      flex-shrink: 0;
+    }
+
+    .btn-copy:hover:not(:disabled) {
+      color: var(--text);
+      border-color: #3f527a;
+    }
+
+    button.copied {
+      border-color: var(--accent) !important;
+      color: var(--accent) !important;
+      background: rgba(20, 241, 149, 0.14) !important;
+    }
+
+    /* Inputs & Forms */
+    input[type="text"],
+    input[type="search"] {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.68rem 0.9rem;
+      color: var(--text);
+      font-size: 0.88rem;
+      font-family: var(--mono);
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    input[type="text"]:focus,
+    input[type="search"]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(20, 241, 149, 0.12);
+    }
+
+    input.input-invalid {
+      border-color: var(--danger) !important;
+      box-shadow: 0 0 0 3px rgba(255, 92, 124, 0.12) !important;
+    }
+
+    .search-box {
+      position: relative;
+      flex: 1 1 240px;
+      max-width: 360px;
+    }
+
+    .search-box svg {
+      position: absolute;
+      left: 0.78rem;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--muted);
+      pointer-events: none;
+    }
+
+    .search-box input {
+      width: 100%;
+      padding: 0.48rem 0.8rem 0.48rem 2.2rem;
+      font-size: 0.8rem;
+      border-radius: 8px;
+    }
+
+    /* Toolbar */
+    .feed-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.9rem;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-size: 0.71rem;
+      font-weight: 700;
+      padding: 0.2rem 0.58rem;
+      border-radius: 999px;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    .badge-live {
+      background: rgba(20, 241, 149, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(20, 241, 149, 0.38);
+    }
+
+    .badge-open {
+      background: rgba(153, 69, 255, 0.15);
+      color: #d4b8ff;
+      border: 1px solid rgba(153, 69, 255, 0.4);
+    }
+
+    .badge-closed {
+      background: rgba(255, 92, 124, 0.12);
+      color: #ff9eb1;
+      border: 1px solid rgba(255, 92, 124, 0.35);
+    }
+
+    .badge-standby {
+      background: rgba(255, 184, 77, 0.14);
+      color: var(--warn);
+      border: 1px solid rgba(255, 184, 77, 0.4);
+    }
+
+    /* Inline Status Alerts */
+    .status {
+      padding: 0.78rem 0.95rem;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      line-height: 1.45;
+      margin-top: 0.85rem;
+      display: none;
+      word-break: break-word;
+    }
+
+    .status.ok {
+      display: block;
+      background: rgba(20, 241, 149, 0.11);
+      border: 1px solid rgba(20, 241, 149, 0.38);
+      color: #bffce0;
+    }
+
+    .status.err {
+      display: block;
+      background: rgba(255, 92, 124, 0.12);
+      border: 1px solid rgba(255, 92, 124, 0.42);
+      color: #ffd1db;
+    }
+
+    .status.info {
+      display: block;
+      background: rgba(153, 69, 255, 0.12);
+      border: 1px solid rgba(153, 69, 255, 0.42);
+      color: #e4d4ff;
+    }
+
+    .status a {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 0.74rem 0.65rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.84rem;
+      vertical-align: middle;
+    }
+
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      white-space: nowrap;
+    }
+
+    tbody tr {
+      transition: background 0.12s;
+    }
+
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    tbody tr.row-selected {
+      background: rgba(20, 241, 149, 0.06);
+    }
+
+    .wallet-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      max-width: 100%;
+    }
+
+    .wallet-addr {
+      font-family: var(--mono);
+      font-size: 0.77rem;
+      color: #dce7fc;
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.24rem 0.5rem;
+      user-select: all;
+      -webkit-user-select: all;
+      white-space: nowrap;
+    }
+
+    .inline-mono {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-soft);
+    }
+
+    .actions-cell {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.42rem;
+    }
+
+    .empty {
+      color: var(--muted);
+      padding: 2rem 1rem;
+      text-align: center;
+      font-size: 0.88rem;
+    }
+
+    /* Create Event Studio */
+    .studio-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 1rem;
+      align-items: start;
+    }
+
+    .studio-form-row {
+      display: flex;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+      align-items: stretch;
+    }
+
+    .input-with-counter {
+      position: relative;
+      flex: 1 1 240px;
+    }
+
+    .input-with-counter input {
+      width: 100%;
+      padding-right: 3.7rem;
+    }
+
+    .char-counter {
+      position: absolute;
+      right: 0.75rem;
+      top: 50%;
+      transform: translateY(-50%);
+      font-family: var(--mono);
+      font-size: 0.73rem;
+      color: var(--muted);
+      pointer-events: none;
+    }
+
+    .char-counter.at-limit {
+      color: var(--warn);
+    }
+
+    .validation-hint {
+      font-size: 0.78rem;
+      margin-top: 0.5rem;
+      color: var(--muted);
+      min-height: 1.2em;
+    }
+
+    .validation-hint.valid {
+      color: var(--accent);
+    }
+
+    .validation-hint.invalid {
+      color: #ff8aa0;
+    }
+
+    .esp-preview-box {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem 1rem;
+    }
+
+    .esp-preview-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      margin-bottom: 0.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .esp-bar-chip {
+      background: #04070c;
+      border: 1px solid #283550;
+      border-radius: 8px;
+      padding: 0.55rem 0.75rem;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      box-shadow: inset 0 0 12px rgba(20, 241, 149, 0.08);
+    }
+
+    /* Historical Event Inspector Drawer */
+    .inspector-card {
+      margin-top: 1.25rem;
+      border-color: rgba(153, 69, 255, 0.42);
+      background: linear-gradient(180deg, rgba(153, 69, 255, 0.07), var(--card) 120px);
+      display: none;
+    }
+
+    .inspector-card.open {
+      display: block;
+      animation: viewIn 0.2s ease-out;
+    }
+
+    /* View 3: Hardware Terminal */
+    .hardware-grid {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 1.25rem;
+      align-items: start;
+    }
+
+    .device-bezel-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .st7789-bezel {
+      position: relative;
+      background: linear-gradient(160deg, #1a2234 0%, #0d121d 100%);
+      border: 2px solid #2d3a55;
+      border-radius: 22px;
+      padding: 20px 20px 26px;
+      box-shadow:
+        0 20px 44px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      width: 288px;
+    }
+
+    .bezel-screw {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #556585, #1b2436);
+      border: 1px solid #0b0f17;
+    }
+
+    .bezel-screw.tl { top: 8px; left: 8px; }
+    .bezel-screw.tr { top: 8px; right: 8px; }
+    .bezel-screw.bl { bottom: 8px; left: 8px; }
+    .bezel-screw.br { bottom: 8px; right: 8px; }
+
+    .st7789-screen {
+      width: 244px;
+      height: 244px;
+      margin: 0 auto;
+      background: #05080f;
+      border-radius: 6px;
+      border: 2px solid #020408;
+      overflow: hidden;
+      position: relative;
+      box-shadow:
+        inset 0 0 24px rgba(20, 241, 149, 0.06),
+        0 0 18px rgba(0, 0, 0, 0.7);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .bezel-silk {
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      letter-spacing: 0.1em;
+      color: #6f80a3;
+      text-transform: uppercase;
+      display: flex;
+      justify-content: space-between;
+      padding: 0 4px;
+    }
+
+    /* Active ST7789 Mirror */
+    .screen-active-wrap {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      width: 100%;
+      background: #05080f;
+    }
+
+    .screen-qr-zone {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+      padding: 8px;
+      position: relative;
+    }
+
+    .screen-qr-svg {
+      width: 162px;
+      height: 162px;
+      display: block;
+      image-rendering: pixelated;
+    }
+
+    .screen-bottom-bar {
+      background: #060a12;
+      border-top: 2px solid var(--accent);
+      padding: 6px 8px 7px;
+      font-family: var(--mono);
+      text-align: left;
+    }
+
+    .screen-bar-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: #f4f8ff;
+      white-space: nowrap;
+      overflow: hidden;
+      gap: 4px;
+    }
+
+    .screen-bar-live {
+      color: var(--accent);
+      font-size: 0.66rem;
+    }
+
+    .screen-bar-ok {
+      font-size: 0.68rem;
+      color: var(--accent);
+      margin-top: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Standby HUD Mirror */
+    .screen-standby-wrap {
+      position: relative;
+      height: 100%;
+      width: 100%;
+      background:
+        radial-gradient(circle at 50% 42%, rgba(153, 69, 255, 0.16), transparent 62%),
+        #050811;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px 14px;
+      font-family: var(--mono);
+    }
+
+    .hud-bracket {
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      border-style: solid;
+    }
+
+    .hud-bracket.tl {
+      top: 10px; left: 10px;
+      border-width: 2.5px 0 0 2.5px;
+      border-color: var(--accent);
+    }
+
+    .hud-bracket.tr {
+      top: 10px; right: 10px;
+      border-width: 2.5px 2.5px 0 0;
+      border-color: var(--purple);
+    }
+
+    .hud-bracket.bl {
+      bottom: 10px; left: 10px;
+      border-width: 0 0 2.5px 2.5px;
+      border-color: var(--purple);
+    }
+
+    .hud-bracket.br {
+      bottom: 10px; right: 10px;
+      border-width: 0 2.5px 2.5px 0;
+      border-color: var(--accent);
+    }
+
+    .hud-title {
+      font-size: 0.92rem;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      color: #f3f6fc;
+      margin-top: 10px;
+    }
+
+    .hud-pill {
+      margin-top: 10px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 184, 77, 0.5);
+      background: rgba(255, 184, 77, 0.12);
+      color: var(--warn);
+      font-size: 0.64rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+    }
+
+    .hud-standby-status {
+      margin-top: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: var(--accent);
+    }
+
+    .hud-standby-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+      animation: pulseGlow 1.8s infinite;
+    }
+
+    .hud-clock {
+      margin-top: 12px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: #a9bbd9;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.06em;
+    }
+
+    .specs-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+
+    .spec-item {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.8rem 0.9rem;
+      min-width: 0;
+    }
+
+    .spec-item.full {
+      grid-column: 1 / -1;
+    }
+
+    .spec-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      margin-bottom: 0.35rem;
+    }
+
+    .spec-value {
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    .pin-chip {
+      display: inline-block;
+      padding: 0.16rem 0.48rem;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      background: rgba(153, 69, 255, 0.14);
+      border: 1px solid rgba(153, 69, 255, 0.32);
+      color: #d7beff;
+    }
+
+    .gpio-chip {
+      display: inline-block;
+      padding: 0.16rem 0.48rem;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      background: rgba(20, 241, 149, 0.12);
+      border: 1px solid rgba(20, 241, 149, 0.32);
+      color: var(--accent);
+    }
+
+    /* View 4: Proof Verifier */
+    .verify-form {
+      display: flex;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+      align-items: stretch;
+    }
+
+    .verify-form input {
+      flex: 1 1 320px;
+    }
+
+    .verify-summary-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.85rem 1rem;
+      border-radius: 10px;
+      background: rgba(20, 241, 149, 0.08);
+      border: 1px solid rgba(20, 241, 149, 0.28);
+      margin: 1rem 0 0.85rem;
+      font-size: 0.86rem;
+    }
+
+    .pipeline-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.9rem;
+      margin-top: 0.75rem;
+    }
+
+    .pipeline-step {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .pipeline-num {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, rgba(153, 69, 255, 0.25), rgba(20, 241, 149, 0.22));
+      border: 1px solid rgba(20, 241, 149, 0.35);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 0.8rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pipeline-step h4 {
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    .pipeline-step p {
+      font-size: 0.79rem;
+      color: var(--muted);
+      line-height: 1.48;
+    }
+
+    .trust-links-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.85rem;
+      margin-top: 1rem;
+    }
+
+    /* Toast Notification System */
+    .toast-stack {
+      position: fixed;
+      right: 1.25rem;
+      bottom: 1.25rem;
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      max-width: 380px;
+      width: calc(100vw - 2.5rem);
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      background: rgba(16, 23, 38, 0.96);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      border-radius: 11px;
+      padding: 0.72rem 0.9rem;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+      display: flex;
+      align-items: flex-start;
+      gap: 0.65rem;
+      font-size: 0.82rem;
+      color: var(--text);
+      animation: toastIn 0.2s ease-out;
+    }
+
+    .toast.toast-err { border-left-color: var(--danger); }
+    .toast.toast-warn { border-left-color: var(--warn); }
+    .toast.toast-info { border-left-color: var(--purple); }
+
+    .toast-body {
+      flex: 1;
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .toast-title {
+      font-weight: 700;
+      font-size: 0.82rem;
+      margin-bottom: 2px;
+    }
+
+    .toast-msg {
+      color: var(--muted);
+      font-size: 0.78rem;
+      line-height: 1.35;
+    }
+
+    .toast-close {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 2px 4px;
+      font-size: 1rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .toast-close:hover { color: var(--text); }
+
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 1100px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .pipeline-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .studio-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 859px) {
+      .sidebar {
+        top: auto;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        height: 66px;
+        flex-direction: row;
+        align-items: center;
+        border-right: none;
+        border-top: 1px solid var(--border);
+        padding: 0.35rem 0.5rem;
+        background: rgba(10, 15, 26, 0.96);
+      }
+
+      .sidebar-brand,
+      .cluster-chip,
+      .nav-section-label,
+      .sidebar-footer {
+        display: none;
+      }
+
+      .nav-list {
+        flex-direction: row;
+        justify-content: space-around;
+        gap: 0.2rem;
+        width: 100%;
+      }
+
+      .nav-item {
+        flex: 1;
+        flex-direction: column;
+        justify-content: center;
+        gap: 0.22rem;
+        padding: 0.4rem 0.25rem;
+        font-size: 0.67rem;
+        text-align: center;
+        border-radius: 10px;
+      }
+
+      .nav-label {
+        max-width: 100%;
+      }
+
+      .nav-pulse-dot {
+        position: absolute;
+        top: 6px;
+        right: calc(50% - 16px);
+        width: 7px;
+        height: 7px;
+      }
+
+      .nav-count-badge {
+        position: absolute;
+        top: 4px;
+        right: calc(50% - 22px);
+        font-size: 0.6rem;
+        padding: 0.05rem 0.32rem;
+        min-width: 18px;
+      }
+
+      .main-col {
+        margin-left: 0;
+        padding-bottom: 76px;
+      }
+
+      .mobile-brand-mark {
+        display: flex;
+      }
+
+      .topbar {
+        padding: 0.75rem 1rem;
+      }
+
+      .main-content {
+        padding: 1rem 1rem 2rem;
+      }
+
+      .hardware-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .trust-links-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .toast-stack {
+        bottom: 78px;
+        right: 0.75rem;
+        width: calc(100vw - 1.5rem);
+      }
+    }
+
+    @media (max-width: 560px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+      .pipeline-grid { grid-template-columns: 1fr; }
+      .specs-list { grid-template-columns: 1fr; }
+      .hero-live-title { font-size: 1.45rem; }
+      .page-subtitle { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Persistent Left Sidebar (Bottom Nav on <860px) -->
+    <aside class="sidebar" aria-label="Main Navigation">
+      <div class="sidebar-brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 28 28" fill="none">
+            <defs>
+              <linearGradient id="asLogoGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#9945FF"/>
+                <stop offset="100%" stop-color="#14F195"/>
+              </linearGradient>
+            </defs>
+            <path d="M14 2.5L24.5 8.5V19.5L14 25.5L3.5 19.5V8.5L14 2.5Z" stroke="url(#asLogoGrad)" stroke-width="2" fill="rgba(20,241,149,0.08)"/>
+            <path d="M9.2 10.6H19.6L17.4 13.1H7.6L9.2 10.6Z" fill="#14F195"/>
+            <path d="M10.4 14.9H20.4L18.8 17.4H8.4L10.4 14.9Z" fill="url(#asLogoGrad)"/>
+            <circle cx="14" cy="7.4" r="1.4" fill="#14F195"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">AttendSol</div>
+          <div class="brand-sub">Hardware PoA Console</div>
+        </div>
+      </div>
+
+      <div class="cluster-chip" id="sidebarClusterBadge">
+        <span class="cluster-chip-dot"></span>
+        <span id="sidebarClusterText">Solana Devnet</span>
+      </div>
+
+      <div class="nav-section-label">Console</div>
+      <nav class="nav-list">
+        <a class="nav-item active" href="#live" data-route="live">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12h4l3-7 6 14 3-7h4"/>
+          </svg>
+          <span class="nav-label">Live Session</span>
+          <span class="nav-pulse-dot" id="navLiveDot" title="Session status"></span>
+        </a>
+
+        <a class="nav-item" href="#events" data-route="events">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="2"/>
+            <line x1="16" y1="2" x2="16" y2="6"/>
+            <line x1="8" y1="2" x2="8" y2="6"/>
+            <line x1="3" y1="10" x2="21" y2="10"/>
+          </svg>
+          <span class="nav-label">Events &amp; History</span>
+          <span class="nav-count-badge" id="navEventsCount">0</span>
+        </a>
+
+        <a class="nav-item" href="#hardware" data-route="hardware">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="2"/>
+            <rect x="9" y="9" width="6" height="6"/>
+            <line x1="9" y1="1" x2="9" y2="4"/>
+            <line x1="15" y1="1" x2="15" y2="4"/>
+            <line x1="9" y1="20" x2="9" y2="23"/>
+            <line x1="15" y1="20" x2="15" y2="23"/>
+            <line x1="20" y1="9" x2="23" y2="9"/>
+            <line x1="20" y1="14" x2="23" y2="14"/>
+            <line x1="1" y1="9" x2="4" y2="9"/>
+            <line x1="1" y1="14" x2="4" y2="14"/>
+          </svg>
+          <span class="nav-label">Hardware Terminal</span>
+        </a>
+
+        <a class="nav-item" href="#verify" data-route="verify">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+          <span class="nav-label">Proof Verifier</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sync-card">
+          <div class="sync-card-row">
+            <span class="sync-card-title">ESP32-S3 Telemetry</span>
+            <span style="color:var(--accent);font-family:var(--mono);font-size:0.7rem;">3s poll</span>
+          </div>
+          <div style="margin-top:4px;font-size:0.71rem;">Ed25519 Rotating QR &rarr; Solana PDA</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-col">
+      <!-- Top Header Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="mobile-brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 28 28" fill="none">
+              <path d="M14 2.5L24.5 8.5V19.5L14 25.5L3.5 19.5V8.5L14 2.5Z" stroke="#14F195" stroke-width="2"/>
+              <path d="M9.2 11.2H19.6L17.4 13.7H7.6L9.2 11.2Z" fill="#14F195"/>
+              <path d="M10.4 15.2H20.4L18.8 17.7H8.4L10.4 15.2Z" fill="#9945FF"/>
+            </svg>
+          </div>
+          <div style="min-width:0;">
+            <h1 class="page-title" id="headerTitle">Live Session</h1>
+            <div class="page-subtitle" id="headerSubtitle">Real-time hardware-signed attendance feed on Solana Devnet</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="status-pill standby" id="headerStatusPill">
+            <span class="status-pill-dot"></span>
+            <span id="headerStatusText">STANDBY</span>
+          </div>
+
+          <div class="wallet-cluster">
+            <button id="btnHeaderWallet" type="button" class="wallet-btn" title="Connect Phantom or Solflare wallet">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/>
+                <path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/>
+                <path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/>
+              </svg>
+              <span id="headerWalletLabel">Connect Wallet</span>
+              <span id="headerAdminBadge" class="wallet-admin-tag" style="display:none;">Admin &check;</span>
+            </button>
+            <button id="btnHeaderSwitchWallet" type="button" class="btn-icon-only" style="display:none;" title="Switch / Reconnect Wallet" aria-label="Switch or reconnect wallet">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="23 4 23 10 17 10"/>
+                <polyline points="1 20 1 14 7 14"/>
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Views Container -->
+      <main class="main-content">
+
+        <!-- VIEW 1: LIVE SESSION (#live) -->
+        <section id="view-live" class="view-panel active" aria-label="Live Session">
+          <!-- Active Session State -->
+          <div id="liveActiveContainer" style="display:none;">
+            <div class="hero-live">
+              <div>
+                <div class="hero-live-eyebrow">
+                  <span class="hero-live-ring"></span>
+                  <span>LIVE ON-CHAIN SESSION</span>
+                </div>
+                <div class="hero-live-title" id="heroEventId">&mdash;</div>
+                <div class="hero-live-sub">ESP32-S3 is broadcasting 12-second single-use Ed25519 signed rotating QR codes (instant burn-on-scan) for this session.</div>
+              </div>
+              <div class="hero-actions">
+                <a id="heroExplorerLink" href="#" target="_blank" rel="noopener" class="btn-link btn-secondary">
+                  <span>View on Explorer &nearr;</span>
+                </a>
+                <button id="btnEndEvent" type="button" class="btn-danger">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="5" y="5" width="14" height="14" rx="2"/>
+                  </svg>
+                  <span>End Event</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card highlight">
+                <div class="card-eyebrow">Verified Attendees</div>
+                <div class="kpi-value-big" id="kpiCount">0</div>
+                <div class="kpi-sub">Unique Solana attendance PDAs</div>
+              </div>
+              <div class="kpi-card">
+                <div class="card-eyebrow">Active Session ID</div>
+                <div class="kpi-value-mono" id="kpiEventId">&mdash;</div>
+                <div class="kpi-sub">Bound to ESP32-S3 terminal</div>
+              </div>
+              <div class="kpi-card">
+                <div class="card-eyebrow">Last Check-In</div>
+                <div class="kpi-value-mono" id="kpiLastCheckIn" style="font-size:0.9rem;">Waiting for scan...</div>
+                <div class="kpi-sub">Most recent verified wallet</div>
+              </div>
+              <div class="kpi-card">
+                <div class="card-eyebrow">Event PDA</div>
+                <div class="pda-inline-row">
+                  <a id="kpiEventPdaLink" href="#" target="_blank" rel="noopener">&mdash;</a>
+                  <button id="btnCopyLivePda" type="button" class="btn-copy" data-copy-text="" style="display:none;" title="Copy Event PDA">Copy</button>
+                </div>
+                <div class="kpi-sub">On-chain Anchor EventAccount</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Standby State -->
+          <div id="liveStandbyContainer">
+            <div class="hero-standby">
+              <div class="standby-emblem" aria-hidden="true">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+                  <line x1="12" y1="2" x2="12" y2="12"/>
+                </svg>
+              </div>
+              <h2>No Active Session &mdash; ESP32-S3 on Standby HUD</h2>
+              <p>The physical ST7789 terminal is currently displaying the Solana Standby HUD. Launch a new on-chain session or reactivate an open event to begin recording attendance.</p>
+              <div class="hero-standby-actions">
+                <button id="btnStartNewEvent" type="button" class="btn-primary">+ Start New Event</button>
+                <button id="btnBrowsePastEvents" type="button" class="btn-secondary">Browse Past Events</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Status Banner (visible across active/standby transition after End Event) -->
+          <div id="activeEventStatus" class="status" style="margin-top:0;margin-bottom:1.25rem;"></div>
+
+          <!-- Live Check-In Feed Card (shown when active) -->
+          <div id="liveFeedCard" class="card" style="display:none;">
+            <div class="card-header">
+              <div>
+                <div class="card-title" id="liveFeedTitle">Live Check-In Feed</div>
+                <div class="card-eyebrow" style="margin-top:3px;" id="liveFeedMeta">Auto-refreshes every 3s without disrupting selections</div>
+              </div>
+              <div class="toolbar-actions">
+                <button id="btnLiveCopyAll" type="button" class="btn-secondary btn-sm" disabled>Copy All Wallets</button>
+                <button id="btnLiveExportCsv" type="button" class="btn-accent-outline btn-sm" disabled>Export CSV</button>
+              </div>
+            </div>
+
+            <div class="feed-toolbar">
+              <div class="search-box">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input id="liveSearchInput" type="search" placeholder="Filter by wallet address or PDA..." aria-label="Filter live attendees" autocomplete="off" />
+              </div>
+              <div id="liveFilterCount" style="font-size:0.78rem;color:var(--muted);"></div>
+            </div>
+
+            <div id="liveFeedWrap" class="table-wrap">
+              <div class="empty">Loading live attendance feed...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: EVENTS & HISTORY (#events) -->
+        <section id="view-events" class="view-panel" aria-label="Events and History">
+          <!-- Create New Event Studio Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Create New Event Studio</div>
+                <div class="card-eyebrow" style="margin-top:3px;">Initialize an Anchor EventAccount PDA on Solana Devnet &amp; activate ESP32-S3</div>
+              </div>
+            </div>
+
+            <div class="studio-grid">
+              <div>
+                <form id="createEventForm" autocomplete="off">
+                  <div class="studio-form-row">
+                    <div class="input-with-counter">
+                      <input id="newEventId" type="text" maxlength="16" placeholder="e.g. solana-meetup-2" aria-label="New Event ID" />
+                      <span class="char-counter" id="eventIdCounter">0/16</span>
+                    </div>
+                    <button id="btnCreateEvent" type="submit" class="btn-primary">Create &amp; Activate on Devnet</button>
+                  </div>
+                  <div id="eventIdValidation" class="validation-hint">1&ndash;16 characters: ASCII letters, numbers, hyphens (<code>-</code>), and underscores (<code>_</code>).</div>
+                </form>
+              </div>
+
+              <div class="esp-preview-box">
+                <div class="esp-preview-label">
+                  <span>ESP32-S3 ST7789 Status Bar Preview</span>
+                  <span style="color:var(--accent);">240x240 IPS</span>
+                </div>
+                <div class="esp-bar-chip">
+                  <span id="espBarPreviewText">your-event-id | #0 | 12s</span>
+                  <span style="font-size:0.68rem;color:#8ba0c4;">LIVE</span>
+                </div>
+              </div>
+            </div>
+
+            <div id="organizerStatus" class="status"></div>
+          </div>
+
+          <!-- All On-Chain Events Table -->
+          <div class="card section-gap" id="allEventsCard">
+            <div class="card-header">
+              <div>
+                <div class="card-title">All On-Chain Events</div>
+                <div class="card-eyebrow" style="margin-top:3px;">Fetched from Solana Devnet for this hardware pubkey</div>
+              </div>
+              <button id="btnRefreshEvents" type="button" class="btn-secondary btn-sm">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                </svg>
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div id="eventsStatus" class="status" style="margin-top:0;margin-bottom:0.85rem;"></div>
+            <div id="eventsTableWrap" class="table-wrap">
+              <div class="empty">Loading events from Solana Devnet...</div>
+            </div>
+          </div>
+
+          <!-- Historical Event Attendee Inspector Panel -->
+          <div id="historyInspectorCard" class="card inspector-card">
+            <div class="card-header">
+              <div>
+                <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+                  <div class="card-title" id="inspectorTitle">Event Attendees</div>
+                  <span id="inspectorStatusBadge" class="badge badge-open">Open</span>
+                </div>
+                <div class="card-eyebrow" style="margin-top:4px;" id="inspectorSub">Historical on-chain snapshot</div>
+              </div>
+              <div class="toolbar-actions">
+                <button id="btnInspectorCopyAll" type="button" class="btn-secondary btn-sm" disabled>Copy All Wallets</button>
+                <button id="btnInspectorExportCsv" type="button" class="btn-accent-outline btn-sm" disabled>Export CSV</button>
+                <button id="btnCloseInspector" type="button" class="btn-secondary btn-sm">Close</button>
+              </div>
+            </div>
+
+            <div class="feed-toolbar">
+              <div class="search-box">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input id="inspectorSearchInput" type="search" placeholder="Filter inspected attendees..." aria-label="Filter inspected attendees" autocomplete="off" />
+              </div>
+              <div id="inspectorPdaMeta" class="wallet-cell"></div>
+            </div>
+
+            <div id="inspectorTableWrap" class="table-wrap">
+              <div class="empty">Select an event above to inspect its attendees.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: HARDWARE TERMINAL (#hardware) -->
+        <section id="view-hardware" class="view-panel" aria-label="Hardware Terminal">
+          <div class="hardware-grid">
+            <!-- Left: Physical Display Security & Telemetry (No Web QR Mirror) -->
+            <div class="card device-bezel-card" style="text-align:left;">
+              <div class="card-header" style="margin-bottom:0.85rem;">
+                <div>
+                  <div class="card-title">Physical Display Security</div>
+                  <div class="card-eyebrow" style="margin-top:3px;">Air-gapped on-site QR enforcement</div>
+                </div>
+                <span class="badge badge-standby" id="hwTelemetryPill">Standby</span>
+              </div>
+
+              <!-- Active State (NO QR displayed on web) -->
+              <div id="mirrorActiveState" style="display:none;flex-direction:column;gap:0.9rem;">
+                <div style="background:var(--card-inner);border:1px solid rgba(20,241,149,0.28);border-radius:14px;padding:1.25rem;text-align:center;">
+                  <div style="width:54px;height:54px;margin:0 auto 0.75rem;border-radius:14px;background:rgba(20,241,149,0.12);border:1px solid rgba(20,241,149,0.32);display:grid;place-items:center;color:var(--accent);">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="11" width="18" height="11" rx="2"/>
+                      <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                    </svg>
+                  </div>
+                  <div class="badge badge-live" style="margin-bottom:0.55rem;">QR Active On Physical Screen Only</div>
+                  <div style="font-size:1rem;font-weight:700;color:var(--text);">Web Mirroring Intentionally Disabled</div>
+                  <div style="margin-top:0.4rem;font-size:0.8rem;color:var(--muted);line-height:1.5;">
+                    Only attendees physically present at the ESP32-S3 ST7789 terminal can view and scan the rotating Ed25519 QR code.
+                  </div>
+                </div>
+
+                <div class="specs-list">
+                  <div class="spec-item">
+                    <div class="spec-label">Broadcasting Event</div>
+                    <div class="spec-value" id="mirrorBarMain">&mdash;</div>
+                  </div>
+                  <div class="spec-item">
+                    <div class="spec-label">Last Confirmed Scan</div>
+                    <div class="spec-value" id="mirrorBarOk">Waiting for scan...</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Standby State -->
+              <div id="mirrorStandbyState" style="display:flex;flex-direction:column;gap:0.9rem;">
+                <div style="background:var(--card-inner);border:1px solid rgba(255,184,77,0.28);border-radius:14px;padding:1.25rem;text-align:center;">
+                  <div style="width:54px;height:54px;margin:0 auto 0.75rem;border-radius:14px;background:rgba(255,184,77,0.12);border:1px solid rgba(255,184,77,0.32);display:grid;place-items:center;color:var(--warn);">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10"/>
+                      <line x1="10" y1="15" x2="10" y2="9"/>
+                      <line x1="14" y1="15" x2="14" y2="9"/>
+                    </svg>
+                  </div>
+                  <div class="badge badge-standby" style="margin-bottom:0.55rem;">Standby HUD Active</div>
+                  <div style="font-size:1rem;font-weight:700;color:var(--text);">No Active Event</div>
+                  <div style="margin-top:0.4rem;font-size:0.8rem;color:var(--muted);line-height:1.5;">
+                    The physical 240x240 ST7789 display is showing the Standby HUD until an organizer launches or activates a session.
+                  </div>
+                </div>
+              </div>
+
+              <div class="spec-item" style="margin-top:0.9rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+                <span class="spec-label">Terminal UTC Reference</span>
+                <span class="spec-value" id="mirrorUtcClock" style="color:var(--accent);">00:00:00 UTC</span>
+              </div>
+
+              <div style="margin-top:0.85rem;font-size:0.78rem;color:var(--muted);line-height:1.5;">
+                Ed25519 private keys never leave the ESP32-S3. Signed nonces are generated on-device and never sent to or displayed by the web server.
+              </div>
+            </div>
+
+            <!-- Right: Hardware Identity, Specs & Wiring -->
+            <div>
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">Hardware Identity &amp; Specifications</div>
+                    <div class="card-eyebrow" style="margin-top:3px;">Authorized physical signer bound to Solana EventAccounts</div>
+                  </div>
+                  <span class="badge badge-live" id="hwModeBadge">Standby HUD</span>
+                </div>
+
+                <div class="specs-list">
+                  <div class="spec-item full">
+                    <div class="spec-label">Authorized Ed25519 Hardware Pubkey</div>
+                    <div class="wallet-cell" style="margin-top:4px;flex-wrap:wrap;">
+                      <code class="wallet-addr" id="hwDevicePubkey" style="white-space:normal;word-break:break-all;">&mdash;</code>
+                      <button id="btnCopyHwDevice" type="button" class="btn-copy" data-copy-text="" style="display:none;" title="Copy Authorized Hardware Pubkey">Copy</button>
+                    </div>
+                  </div>
+                  <div class="spec-item">
+                    <div class="spec-label">MCU</div>
+                    <div class="spec-value">ESP32-S3</div>
+                  </div>
+                  <div class="spec-item">
+                    <div class="spec-label">Display</div>
+                    <div class="spec-value">7-pin 240x240 ST7789 IPS (SPI Mode 3)</div>
+                  </div>
+                  <div class="spec-item">
+                    <div class="spec-label">QR Rotation</div>
+                    <div class="spec-value">12s + instant burn-on-scan</div>
+                  </div>
+                  <div class="spec-item">
+                    <div class="spec-label">Scan Claim / On-Chain Window</div>
+                    <div class="spec-value">15s single-use / 45s on-chain</div>
+                  </div>
+                  <div class="spec-item full">
+                    <div class="spec-label">Transport</div>
+                    <div class="spec-value">HTTPS TLS Poll (<span style="color:var(--accent);">/api/esp-poll</span> every 3s)</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card section-gap">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">7-Pin ST7789 Wiring Reference</div>
+                    <div class="card-eyebrow" style="margin-top:3px;">ESP32-S3 Hardware SPI Pinout</div>
+                  </div>
+                </div>
+
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Display Pin</th>
+                        <th>ESP32-S3 Target</th>
+                        <th>Signal Role</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td><span class="pin-chip">GND</span></td>
+                        <td><span class="gpio-chip">GND</span></td>
+                        <td style="color:var(--muted);">Common Power Ground</td>
+                      </tr>
+                      <tr>
+                        <td><span class="pin-chip">VCC</span></td>
+                        <td><span class="gpio-chip">3V3</span></td>
+                        <td style="color:var(--muted);">3.3V Regulated Power Supply</td>
+                      </tr>
+                      <tr>
+                        <td><span class="pin-chip">SCL</span></td>
+                        <td><span class="gpio-chip">GPIO12</span></td>
+                        <td style="color:var(--muted);">SPI Clock (SCLK, Mode 3)</td>
+                      </tr>
+                      <tr>
+                        <td><span class="pin-chip">SDA</span></td>
+                        <td><span class="gpio-chip">GPIO11</span></td>
+                        <td style="color:var(--muted);">SPI Data (MOSI)</td>
+                      </tr>
+                      <tr>
+                        <td><span class="pin-chip">RES</span></td>
+                        <td><span class="gpio-chip">GPIO10</span></td>
+                        <td style="color:var(--muted);">Display Hardware Reset</td>
+                      </tr>
+                      <tr>
+                        <td><span class="pin-chip">DC</span></td>
+                        <td><span class="gpio-chip">GPIO9</span></td>
+                        <td style="color:var(--muted);">Data / Command Select</td>
+                      </tr>
+                      <tr>
+                        <td><span class="pin-chip">BLK</span></td>
+                        <td><span class="gpio-chip">3V3</span></td>
+                        <td style="color:var(--muted);">IPS Backlight Illumination</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: PROOF VERIFIER (#verify) -->
+        <section id="view-verify" class="view-panel" aria-label="Proof Verifier">
+          <!-- Wallet Attendance Lookup -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">On-Chain Wallet Attendance Lookup</div>
+                <div class="card-eyebrow" style="margin-top:3px;">Audit every physical session a Solana wallet cryptographically attended</div>
+              </div>
+              <button id="btnUseConnectedWallet" type="button" class="btn-secondary btn-sm" style="display:none;">Use Connected Wallet</button>
+            </div>
+
+            <form id="verifyLookupForm" class="verify-form" autocomplete="off">
+              <input id="verifyWalletInput" type="text" placeholder="Enter Solana wallet public key (base58)..." aria-label="Solana wallet public key" />
+              <button id="btnVerifyWallet" type="submit" class="btn-primary">Verify Attendance Proofs</button>
+            </form>
+
+            <div id="verifyStatus" class="status"></div>
+            <div id="verifyResultsWrap"></div>
+          </div>
+
+          <!-- Cryptographic Verification Pipeline Card -->
+          <div class="card section-gap">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Cryptographic Verification Pipeline &mdash; Why Solana + Hardware</div>
+                <div class="card-eyebrow" style="margin-top:3px;">End-to-end trustless proof of physical presence</div>
+              </div>
+            </div>
+
+            <div class="pipeline-grid">
+              <div class="pipeline-step">
+                <div class="pipeline-num">1</div>
+                <h4>ESP32-S3 TRNG + Ed25519 Sign</h4>
+                <p>The ESP32-S3 hardware RNG generates a fresh 64-bit nonce and signs <code style="font-family:var(--mono);color:var(--text-soft);">event_id:timestamp:nonce</code> using its embedded Ed25519 private key.</p>
+              </div>
+              <div class="pipeline-step">
+                <div class="pipeline-num">2</div>
+                <h4>12s Rotating Single-Use QR</h4>
+                <p>Rendered only on the physical 240x240 ST7789 IPS display (never mirrored on web). Each nonce is single-use, locked within a <code style="font-family:var(--mono);color:var(--text-soft);">15s claim / 45s on-chain</code> window, and burned immediately upon scan.</p>
+              </div>
+              <div class="pipeline-step">
+                <div class="pipeline-num">3</div>
+                <h4>Attendee Wallet Signature</h4>
+                <p>The attendee scans the screen and signs the Solana transaction with Phantom or Solflare, cryptographically binding their wallet to the hardware token.</p>
+              </div>
+              <div class="pipeline-step">
+                <div class="pipeline-num">4</div>
+                <h4>Solana Ed25519SigVerify Precompile + Unique PDA</h4>
+                <p>Solana verifies the device Ed25519 signature natively inside the transaction and initializes a deterministic Attendance PDA preventing replay or double check-ins.</p>
+              </div>
+            </div>
+
+            <div class="trust-links-grid">
+              <div class="spec-item">
+                <div class="spec-label">Anchor Program ID</div>
+                <div class="pda-inline-row">
+                  <a id="verifyProgramLink" href="#" target="_blank" rel="noopener">&mdash;</a>
+                  <button id="btnCopyProgramId" type="button" class="btn-copy" data-copy-text="" style="display:none;" title="Copy Program ID">Copy</button>
+                </div>
+              </div>
+              <div class="spec-item">
+                <div class="spec-label">Current Active Event PDA</div>
+                <div class="pda-inline-row">
+                  <a id="verifyEventPdaLink" href="#" target="_blank" rel="noopener">Standby &mdash; No Active Event</a>
+                  <button id="btnCopyVerifyEventPda" type="button" class="btn-copy" data-copy-text="" style="display:none;" title="Copy Active Event PDA">Copy</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- Non-blocking Toast Stack -->
+  <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+  <script>
+    const EVENT_ID_RE = /^[A-Za-z0-9_-]{1,16}$/;
+    const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+    const VALID_ROUTES = ['live', 'events', 'hardware', 'verify'];
+
+    const ROUTE_META = {
+      live: {
+        title: 'Live Session',
+        subtitle: 'Real-time hardware-signed attendance feed on Solana'
+      },
+      events: {
+        title: 'Events & History',
+        subtitle: 'Launch new on-chain sessions, manage active status, and export records'
+      },
+      hardware: {
+        title: 'Hardware Terminal',
+        subtitle: 'ESP32-S3 physical signer telemetry, on-site QR security, and SPI wiring'
+      },
+      verify: {
+        title: 'Proof Verifier',
+        subtitle: 'Audit wallet attendance across all on-chain events & trust architecture'
+      }
+    };
+
+    // Global App State
+    let activeRoute = 'live';
+    let currentCluster = 'devnet';
+    let programId = '';
+    let devicePubkey = '';
+    let adminPubkeys = [];
+    let connectedWallet = null; // { name, provider, pubkey }
+
+    let latestActive = false;
+    let latestActiveCount = 0;
+    let latestActiveLast = '';
+    let latestActiveEventId = '';
+    let latestActiveEventPda = '';
+    let latestActiveOrganizer = '';
+    let latestActiveAttendees = [];
+    let liveDisplayedAttendees = [];
+    let lastLiveFeedFingerprint = null;
+    let lastLivePdaRenderKey = null;
+
+    let eventsCache = [];
+    let eventsLoadedOnce = false;
+    let isLoadingEvents = false;
+    let isEndingEvent = false;
+
+    let inspectedEvent = null; // { event_pda, event_id, is_active, is_current, explorer_url }
+    let inspectedAttendees = [];
+    let inspectedDisplayedAttendees = [];
+
+    // Utility Helpers
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      }[c]));
+    }
+
+    function safeUrl(u) {
+      const s = String(u ?? '');
+      return (s.startsWith('https://') || s.startsWith('http://')) ? s : '#';
+    }
+
+    function shortKey(k) {
+      const s = String(k ?? '');
+      if (s.length <= 12) return s;
+      return s.slice(0, 6) + '...' + s.slice(-4);
+    }
+
+    function clusterLabel(c) {
+      const s = String(c || 'devnet');
+      if (s === 'devnet') return 'Solana Devnet';
+      if (s === 'mainnet-beta') return 'Solana Mainnet';
+      if (s === 'testnet') return 'Solana Testnet';
+      return 'Solana ' + s;
+    }
+
+    function explorerAddressUrl(address, cluster) {
+      const c = cluster || currentCluster || 'devnet';
+      const suffix = c === 'mainnet-beta' ? '' : `?cluster=${encodeURIComponent(c)}`;
+      return `https://explorer.solana.com/address/${encodeURIComponent(address)}${suffix}`;
+    }
+
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function bytesToB64(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    async function parseJsonSafe(res) {
+      const text = await res.text();
+      try {
+        return text ? JSON.parse(text) : {};
+      } catch (_) {
+        return { error: text || `HTTP ${res.status}` };
+      }
+    }
+
+    function formatDateTime(unixSecs) {
+      const n = Number(unixSecs);
+      if (!Number.isFinite(n) || n <= 0) return '—';
+      return new Date(n * 1000).toLocaleString();
+    }
+
+    function formatUtcIso(unixSecs) {
+      const n = Number(unixSecs);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      return new Date(n * 1000).toISOString();
+    }
+
+    function formatUtcReadable(unixSecs) {
+      const n = Number(unixSecs);
+      if (!Number.isFinite(n) || n <= 0) return '—';
+      const d = new Date(n * 1000);
+      return d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+    }
+
+    // Toast Notification System
+    function showToast(kind, title, message, durationMs) {
+      const stack = document.getElementById('toastStack');
+      if (!stack) return;
+
+      while (stack.children.length >= 4) {
+        stack.removeChild(stack.firstElementChild);
+      }
+
+      const toast = document.createElement('div');
+      const kindClass = kind === 'err' ? 'toast-err'
+        : kind === 'warn' ? 'toast-warn'
+        : kind === 'info' ? 'toast-info'
+        : 'toast-ok';
+      toast.className = 'toast ' + kindClass;
+      toast.innerHTML = `
+        <div class="toast-body">
+          <div class="toast-title">${esc(title)}</div>
+          ${message ? `<div class="toast-msg">${esc(message)}</div>` : ''}
+        </div>
+        <button type="button" class="toast-close" data-toast-dismiss="1" aria-label="Dismiss">&times;</button>
+      `;
+
+      stack.appendChild(toast);
+      const ttl = Number.isFinite(durationMs) ? durationMs : (kind === 'err' ? 5200 : 3400);
+      toast._timer = setTimeout(() => {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+      }, ttl);
+    }
+
+    // Reliable Clipboard Copy
+    function flashCopied(btnEl) {
+      if (!btnEl) return;
+      if (!btnEl.dataset.origLabel) {
+        btnEl.dataset.origLabel = btnEl.textContent;
+      }
+      if (btnEl._copyTimer) {
+        clearTimeout(btnEl._copyTimer);
+      }
+      btnEl.textContent = 'Copied!';
+      btnEl.classList.add('copied');
+      btnEl._copyTimer = setTimeout(() => {
+        btnEl.textContent = btnEl.dataset.origLabel || 'Copy';
+        btnEl.classList.remove('copied');
+        btnEl._copyTimer = null;
+      }, 1500);
+    }
+
+    async function copyText(text, btnEl, toastLabel) {
+      const value = String(text ?? '');
+      if (!value) return false;
+
+      let copied = false;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(value);
+          copied = true;
+        } catch (_) {
+          copied = false;
+        }
+      }
+
+      if (!copied) {
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try {
+          copied = document.execCommand('copy');
+        } catch (_) {
+          copied = false;
+        }
+        document.body.removeChild(ta);
+      }
+
+      if (copied) {
+        if (btnEl) flashCopied(btnEl);
+        showToast('ok', 'Copied to clipboard', toastLabel || shortKey(value));
+      } else {
+        showToast('err', 'Copy failed', 'Browser blocked clipboard access.');
+      }
+      return copied;
+    }
+
+    // CSV Export Helper
+    function csvCell(val) {
+      const s = String(val ?? '');
+      if (/[",\r\n]/.test(s)) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    }
+
+    function exportAttendeesCsv(eventId, list) {
+      const safeList = Array.isArray(list) ? list : [];
+      if (!safeList.length) {
+        showToast('warn', 'Nothing to export', 'There are no attendee rows to export.');
+        return;
+      }
+
+      const headers = ['wallet', 'checked_in_at_utc', 'nonce', 'attendance_pda', 'explorer_url'];
+      const lines = [headers.join(',')];
+      for (const item of safeList) {
+        lines.push([
+          csvCell(item.attendee || ''),
+          csvCell(formatUtcIso(item.checked_in_at)),
+          csvCell(item.nonce !== undefined && item.nonce !== null ? String(item.nonce) : ''),
+          csvCell(item.attendance_pda || ''),
+          csvCell(item.explorer_url || '')
+        ].join(','));
+      }
+
+      const safeName = String(eventId || 'session').replace(/[^A-Za-z0-9_-]/g, '_') || 'session';
+      const filename = `${safeName}-attendees.csv`;
+      const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      showToast('ok', 'CSV Exported', `Downloaded ${filename} (${safeList.length} ${safeList.length === 1 ? 'row' : 'rows'})`);
+    }
+
+    function setBoxStatus(elId, kind, html) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      if (!kind) {
+        el.className = 'status';
+        el.innerHTML = '';
+        return;
+      }
+      el.className = 'status ' + kind;
+      el.innerHTML = html;
+    }
+
+    // Hash Router
+    function getRouteFromHash() {
+      const raw = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+      return VALID_ROUTES.includes(raw) ? raw : 'live';
+    }
+
+    function navigateTo(route, opts) {
+      const target = VALID_ROUTES.includes(route) ? route : 'live';
+      if (window.location.hash !== '#' + target) {
+        window.location.hash = '#' + target;
+      } else {
+        applyRoute(target);
+      }
+      if (opts && opts.focusEventInput) {
+        setTimeout(() => {
+          const inp = document.getElementById('newEventId');
+          if (inp) inp.focus();
+        }, 60);
+      }
+      if (opts && opts.scrollToEventsTable) {
+        setTimeout(() => {
+          const el = document.getElementById('allEventsCard');
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    }
+
+    function applyRoute(route) {
+      activeRoute = VALID_ROUTES.includes(route) ? route : 'live';
+
+      for (const r of VALID_ROUTES) {
+        const panel = document.getElementById('view-' + r);
+        if (panel) panel.classList.toggle('active', r === activeRoute);
+      }
+
+      document.querySelectorAll('.nav-item[data-route]').forEach(link => {
+        link.classList.toggle('active', link.dataset.route === activeRoute);
+      });
+
+      const meta = ROUTE_META[activeRoute] || ROUTE_META.live;
+      document.getElementById('headerTitle').textContent = meta.title;
+      document.getElementById('headerSubtitle').textContent = meta.subtitle;
+
+      if (activeRoute === 'events') {
+        loadEvents();
+      } else if (activeRoute === 'verify' && !eventsLoadedOnce) {
+        loadEvents();
+      } else if (activeRoute === 'hardware') {
+        updateHardwareMirror();
+      }
+    }
+
+    // Wallet Connection
+    function detectProvider() {
+      if (window.phantom && window.phantom.solana && window.phantom.solana.isPhantom) {
+        return { name: 'Phantom', provider: window.phantom.solana };
+      }
+      if (window.solflare && window.solflare.isSolflare) {
+        return { name: 'Solflare', provider: window.solflare };
+      }
+      if (window.solana) {
+        return { name: 'Solana Wallet', provider: window.solana };
+      }
+      return null;
+    }
+
+    function updateWalletUI() {
+      const btn = document.getElementById('btnHeaderWallet');
+      const label = document.getElementById('headerWalletLabel');
+      const badge = document.getElementById('headerAdminBadge');
+      const switchBtn = document.getElementById('btnHeaderSwitchWallet');
+      const useConnBtn = document.getElementById('btnUseConnectedWallet');
+
+      if (!connectedWallet) {
+        btn.classList.remove('connected');
+        btn.title = 'Connect Phantom or Solflare wallet';
+        label.textContent = 'Connect Wallet';
+        label.className = '';
+        badge.style.display = 'none';
+        switchBtn.style.display = 'none';
+        if (useConnBtn) useConnBtn.style.display = 'none';
+        return;
+      }
+
+      btn.classList.add('connected');
+      btn.title = `${connectedWallet.name} (${connectedWallet.pubkey}) — Click to copy address`;
+      label.textContent = shortKey(connectedWallet.pubkey);
+      label.className = 'wallet-btn-addr';
+      switchBtn.style.display = 'inline-flex';
+      if (useConnBtn) useConnBtn.style.display = 'inline-flex';
+
+      const isAdmin = adminPubkeys.includes(connectedWallet.pubkey);
+      badge.style.display = 'inline-block';
+      if (isAdmin) {
+        badge.className = 'wallet-admin-tag';
+        badge.textContent = 'Admin ✓';
+      } else {
+        badge.className = 'wallet-admin-tag non-admin';
+        badge.textContent = 'Viewer';
+      }
+    }
+
+    async function connectWallet() {
+      const detected = detectProvider();
+      if (!detected) {
+        throw new Error('No Solana wallet detected. Install Phantom or Solflare browser extension.');
+      }
+      const conn = await detected.provider.connect();
+      const pk = (conn && conn.publicKey) || detected.provider.publicKey;
+      if (!pk) {
+        throw new Error('Wallet did not return a public key.');
+      }
+      connectedWallet = {
+        name: detected.name,
+        provider: detected.provider,
+        pubkey: pk.toString()
+      };
+      updateWalletUI();
+      showToast('ok', `${connectedWallet.name} connected`, shortKey(connectedWallet.pubkey));
+      return connectedWallet;
+    }
+
+    // Attendees Table Rendering & Fingerprinting
+    function buildAttendeesFingerprint(contextKey, list, emptyMsg) {
+      if (!list || !list.length) {
+        return `EMPTY|${contextKey}|${emptyMsg}`;
+      }
+      const parts = [contextKey, String(list.length)];
+      for (const item of list) {
+        parts.push(
+          `${item.attendee || ''}:${item.attendance_pda || ''}:${item.checked_in_at || ''}:${item.nonce ?? ''}:${item.tx_signature || ''}:${item.proof_type || ''}:${item.explorer_url || ''}`
+        );
+      }
+      return parts.join('|');
+    }
+
+    function buildAttendeesTableHtml(list, emptyMsg) {
+      if (!list || !list.length) {
+        return `<div class="empty">${esc(emptyMsg)}</div>`;
+      }
+
+      let html = '<table><thead><tr><th>Attendee Wallet</th><th>Checked In</th><th>Nonce</th><th>On-Chain Proof</th></tr></thead><tbody>';
+      for (const item of list) {
+        const dt = formatDateTime(item.checked_in_at);
+        const fullWallet = item.attendee || item.attendee_short || '';
+        const nonceText = (item.nonce !== undefined && item.nonce !== null) ? String(item.nonce) : '—';
+        const proofLabel = item.proof_type === 'tx' ? 'View Tx' : 'View PDA';
+        const proofUrl = safeUrl(item.explorer_url);
+
+        html += `<tr>
+          <td>
+            <div class="wallet-cell">
+              <code class="wallet-addr" title="${esc(fullWallet)}">${esc(fullWallet)}</code>
+              <button type="button" class="btn-copy" data-copy-text="${esc(fullWallet)}" title="Copy full wallet address">Copy</button>
+            </div>
+          </td>
+          <td style="white-space:nowrap;">${esc(dt)}</td>
+          <td class="inline-mono">${esc(nonceText)}</td>
+          <td style="white-space:nowrap;"><a href="${esc(proofUrl)}" target="_blank" rel="noopener">${proofLabel} &nearr;</a></td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+      return html;
+    }
+
+    function filterAttendees(list, query) {
+      const q = String(query || '').trim().toLowerCase();
+      if (!q) return Array.isArray(list) ? list : [];
+      return (Array.isArray(list) ? list : []).filter(item => {
+        if (!item) return false;
+        const w = String(item.attendee || '').toLowerCase();
+        const pda = String(item.attendance_pda || '').toLowerCase();
+        const n = String(item.nonce ?? '').toLowerCase();
+        return w.includes(q) || pda.includes(q) || n.includes(q);
+      });
+    }
+
+    function renderLiveFeed() {
+      const searchEl = document.getElementById('liveSearchInput');
+      const q = searchEl ? searchEl.value.trim() : '';
+      const filtered = filterAttendees(latestActiveAttendees, q);
+      liveDisplayedAttendees = filtered;
+
+      const copyAllBtn = document.getElementById('btnLiveCopyAll');
+      const exportBtn = document.getElementById('btnLiveExportCsv');
+      const hasValid = filtered.some(item => item && item.attendee);
+      copyAllBtn.disabled = !hasValid;
+      exportBtn.disabled = !hasValid;
+
+      const countEl = document.getElementById('liveFilterCount');
+      if (q) {
+        countEl.textContent = `Showing ${filtered.length} of ${latestActiveAttendees.length} attendees`;
+      } else {
+        countEl.textContent = `${latestActiveAttendees.length} verified ${latestActiveAttendees.length === 1 ? 'attendee' : 'attendees'}`;
+      }
+
+      const emptyMsg = q
+        ? `No attendees match "${q}".`
+        : 'No check-ins recorded for this event yet. Scan the rotating QR on the ESP32-S3 ST7789 display.';
+
+      const fp = buildAttendeesFingerprint(`active:${latestActiveEventPda}|q:${q.toLowerCase()}`, filtered, emptyMsg);
+      if (fp === lastLiveFeedFingerprint) {
+        return;
+      }
+      lastLiveFeedFingerprint = fp;
+      document.getElementById('liveFeedWrap').innerHTML = buildAttendeesTableHtml(filtered, emptyMsg);
+    }
+
+    // Events & History Rendering + Inspector
+    function renderEventsTable(events) {
+      const wrap = document.getElementById('eventsTableWrap');
+      const countBadge = document.getElementById('navEventsCount');
+      countBadge.textContent = String(Array.isArray(events) ? events.length : 0);
+
+      if (!events || !events.length) {
+        wrap.innerHTML = '<div class="empty">No events found on Solana Devnet for this ESP32-S3 device yet.</div>';
+        return;
+      }
+
+      let html = '<table><thead><tr><th>Event ID</th><th>Status</th><th>Attendees</th><th>Event PDA</th><th>Actions</th></tr></thead><tbody>';
+      for (const ev of events) {
+        let badge;
+        if (!ev.is_active) {
+          badge = '<span class="badge badge-closed">Closed</span>';
+        } else if (ev.is_current) {
+          badge = '<span class="badge badge-live">Live</span>';
+        } else {
+          badge = '<span class="badge badge-open">Open</span>';
+        }
+
+        const pdaUrl = safeUrl(ev.explorer_url || explorerAddressUrl(ev.event_pda));
+        const isSelected = inspectedEvent && inspectedEvent.event_pda === ev.event_pda;
+
+        const setActiveBtn = (!ev.is_current && ev.is_active)
+          ? `<button type="button" class="btn-accent-outline btn-sm" data-action="activate" data-pda="${esc(ev.event_pda)}" data-event-id="${esc(ev.event_id)}">Set Active</button>`
+          : '';
+        const endBtn = (ev.is_current && ev.is_active)
+          ? `<button type="button" class="btn-danger btn-sm" data-action="end" data-pda="${esc(ev.event_pda)}" data-event-id="${esc(ev.event_id)}" data-organizer="${esc(ev.organizer || '')}">End</button>`
+          : '';
+
+        html += `<tr class="${isSelected ? 'row-selected' : ''}">
+          <td class="inline-mono" style="font-weight:700;color:var(--text);">${esc(ev.event_id)}</td>
+          <td>${badge}</td>
+          <td class="inline-mono">${esc(ev.attendee_count ?? 0)}</td>
+          <td>
+            <div class="wallet-cell">
+              <a class="inline-mono" href="${esc(pdaUrl)}" target="_blank" rel="noopener" title="${esc(ev.event_pda)}">${esc(shortKey(ev.event_pda))} &nearr;</a>
+              <button type="button" class="btn-copy" data-copy-text="${esc(ev.event_pda)}" title="Copy Event PDA">Copy</button>
+            </div>
+          </td>
+          <td>
+            <div class="actions-cell">
+              <button type="button" class="btn-secondary btn-sm" data-action="inspect" data-pda="${esc(ev.event_pda)}" data-event-id="${esc(ev.event_id)}">Inspect Attendees</button>
+              ${setActiveBtn}
+              ${endBtn}
+            </div>
+          </td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+      wrap.innerHTML = html;
+    }
+
+    function renderInspectorTable() {
+      if (!inspectedEvent) return;
+      const q = (document.getElementById('inspectorSearchInput').value || '').trim();
+      const filtered = filterAttendees(inspectedAttendees, q);
+      inspectedDisplayedAttendees = filtered;
+
+      const hasValid = filtered.some(item => item && item.attendee);
+      document.getElementById('btnInspectorCopyAll').disabled = !hasValid;
+      document.getElementById('btnInspectorExportCsv').disabled = !hasValid;
+
+      const emptyMsg = q
+        ? `No attendees match "${q}".`
+        : `No on-chain attendees recorded for "${inspectedEvent.event_id}".`;
+      document.getElementById('inspectorTableWrap').innerHTML = buildAttendeesTableHtml(filtered, emptyMsg);
+    }
+
+    async function inspectEventAttendees(eventPda, eventId) {
+      const found = eventsCache.find(e => e.event_pda === eventPda);
+      inspectedEvent = found || {
+        event_pda: eventPda,
+        event_id: eventId || shortKey(eventPda),
+        is_active: false,
+        is_current: false,
+        explorer_url: explorerAddressUrl(eventPda)
+      };
+      inspectedAttendees = [];
+      inspectedDisplayedAttendees = [];
+
+      const card = document.getElementById('historyInspectorCard');
+      card.classList.add('open');
+      document.getElementById('inspectorTitle').textContent = `Attendees — ${inspectedEvent.event_id}`;
+      document.getElementById('inspectorSub').textContent = 'Loading on-chain AttendanceRecord PDAs from Solana Devnet...';
+      document.getElementById('inspectorSearchInput').value = '';
+      document.getElementById('btnInspectorCopyAll').disabled = true;
+      document.getElementById('btnInspectorExportCsv').disabled = true;
+
+      const badge = document.getElementById('inspectorStatusBadge');
+      if (!inspectedEvent.is_active) {
+        badge.className = 'badge badge-closed';
+        badge.textContent = 'Closed';
+      } else if (inspectedEvent.is_current) {
+        badge.className = 'badge badge-live';
+        badge.textContent = 'Live';
+      } else {
+        badge.className = 'badge badge-open';
+        badge.textContent = 'Open';
+      }
+
+      const pdaUrl = safeUrl(inspectedEvent.explorer_url || explorerAddressUrl(inspectedEvent.event_pda));
+      document.getElementById('inspectorPdaMeta').innerHTML = `
+        <a class="inline-mono" href="${esc(pdaUrl)}" target="_blank" rel="noopener" title="${esc(inspectedEvent.event_pda)}">PDA: ${esc(shortKey(inspectedEvent.event_pda))} &nearr;</a>
+        <button type="button" class="btn-copy" data-copy-text="${esc(inspectedEvent.event_pda)}" title="Copy Event PDA">Copy</button>
+      `;
+
+      document.getElementById('inspectorTableWrap').innerHTML = '<div class="empty">Loading attendees from Solana Devnet...</div>';
+      renderEventsTable(eventsCache);
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+      try {
+        const res = await fetch(`/api/events/${encodeURIComponent(eventPda)}/attendees`);
+        const data = await parseJsonSafe(res);
+        if (!res.ok) {
+          throw new Error(data.error || `Failed to load attendees (HTTP ${res.status})`);
+        }
+        if (!inspectedEvent || inspectedEvent.event_pda !== eventPda) return;
+        inspectedAttendees = Array.isArray(data.attendees) ? data.attendees : [];
+        document.getElementById('inspectorSub').textContent = `${inspectedAttendees.length} on-chain verified ${inspectedAttendees.length === 1 ? 'attendee' : 'attendees'}`;
+        renderInspectorTable();
+      } catch (err) {
+        if (!inspectedEvent || inspectedEvent.event_pda !== eventPda) return;
+        const msg = err && err.message ? err.message : String(err);
+        document.getElementById('inspectorSub').textContent = 'Failed to fetch on-chain snapshot';
+        document.getElementById('inspectorTableWrap').innerHTML = `<div class="empty" style="color:#ffd1db;">Error loading attendees: ${esc(msg)}</div>`;
+        showToast('err', 'Failed to load attendees', msg);
+      }
+    }
+
+    async function loadEvents(showRefreshToast) {
+      if (isLoadingEvents) return eventsCache;
+      isLoadingEvents = true;
+      const btn = document.getElementById('btnRefreshEvents');
+      if (btn) btn.disabled = true;
+      setBoxStatus('eventsStatus', '', '');
+      try {
+        const res = await fetch('/api/events');
+        const data = await parseJsonSafe(res);
+        if (!res.ok) {
+          throw new Error(data.error || `Failed to load events (HTTP ${res.status})`);
+        }
+        eventsCache = Array.isArray(data.events) ? data.events : [];
+        eventsLoadedOnce = true;
+        renderEventsTable(eventsCache);
+        if (showRefreshToast) {
+          showToast('info', 'Events refreshed', `Loaded ${eventsCache.length} on-chain ${eventsCache.length === 1 ? 'event' : 'events'}.`);
+        }
+        return eventsCache;
+      } catch (err) {
+        console.error('Load events error:', err);
+        const msg = err && err.message ? err.message : String(err);
+        setBoxStatus('eventsStatus', 'err', `Could not load events: ${esc(msg)}`);
+        if (!eventsCache.length) {
+          document.getElementById('eventsTableWrap').innerHTML = '<div class="empty">Unable to fetch events from Devnet. Click Refresh to retry.</div>';
+        }
+        if (showRefreshToast) {
+          showToast('err', 'Refresh failed', msg);
+        }
+        return eventsCache;
+      } finally {
+        isLoadingEvents = false;
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // Create Event Live Studio Preview & Validation
+    function updateEventStudioPreview() {
+      const inp = document.getElementById('newEventId');
+      const counter = document.getElementById('eventIdCounter');
+      const hint = document.getElementById('eventIdValidation');
+      const preview = document.getElementById('espBarPreviewText');
+      const val = inp.value;
+      const trimmed = val.trim();
+
+      counter.textContent = `${val.length}/16`;
+      counter.classList.toggle('at-limit', val.length >= 16);
+
+      if (!trimmed) {
+        inp.classList.remove('input-invalid');
+        hint.className = 'validation-hint';
+        hint.innerHTML = '1&ndash;16 characters: ASCII letters, numbers, hyphens (<code>-</code>), and underscores (<code>_</code>).';
+        preview.textContent = 'your-event-id | #0 | 12s';
+        return;
+      }
+
+      if (EVENT_ID_RE.test(trimmed)) {
+        inp.classList.remove('input-invalid');
+        hint.className = 'validation-hint valid';
+        hint.textContent = 'Valid Event ID — crisp on 240x240 ST7789 QR display.';
+        preview.textContent = `${trimmed} | #0 | 12s`;
+      } else {
+        inp.classList.add('input-invalid');
+        hint.className = 'validation-hint invalid';
+        hint.textContent = 'Only ASCII letters, digits, hyphens (-), and underscores (_) allowed (no spaces).';
+        preview.textContent = `${trimmed.slice(0, 16)} | #0 | 12s`;
+      }
+    }
+
+    // Activate Existing Event Flow (exact attend-sol:activate:{event_pda}:{ts})
+    async function activateEvent(eventPda, eventId, triggerBtn) {
+      if (triggerBtn) triggerBtn.disabled = true;
+      setBoxStatus('activeEventStatus', '', '');
+      setBoxStatus('eventsStatus', 'info', `Connecting wallet to activate "${esc(eventId)}"...`);
+      try {
+        if (!connectedWallet) {
+          await connectWallet();
+        }
+        if (typeof connectedWallet.provider.signMessage !== 'function') {
+          throw new Error(`${connectedWallet.name} does not support message signing.`);
+        }
+
+        const timestamp = Math.floor(Date.now() / 1000);
+        const message = `attend-sol:activate:${eventPda}:${timestamp}`;
+        const msgBytes = new TextEncoder().encode(message);
+
+        setBoxStatus('eventsStatus', 'info', `Please sign the activation request for "${esc(eventId)}" in ${esc(connectedWallet.name)}...`);
+        const signed = await connectedWallet.provider.signMessage(msgBytes, 'utf8');
+        const rawSig = (signed && signed.signature) ? signed.signature : signed;
+        if (!rawSig || rawSig.length !== 64) {
+          throw new Error('Wallet returned an invalid 64-byte Ed25519 signature.');
+        }
+        const signature_b64 = bytesToB64(new Uint8Array(rawSig));
+
+        setBoxStatus('eventsStatus', 'info', `Activating "${esc(eventId)}" on server...`);
+        const res = await fetch('/api/events/activate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            event_pda: eventPda,
+            organizer: connectedWallet.pubkey,
+            timestamp,
+            signature_b64
+          })
+        });
+        const data = await parseJsonSafe(res);
+        if (!res.ok) {
+          throw new Error(data.error || `Failed to activate event (HTTP ${res.status})`);
+        }
+
+        await Promise.all([refresh(), loadEvents()]);
+        const activeName = data.event_id || eventId;
+        setBoxStatus(
+          'eventsStatus',
+          'ok',
+          `<strong>Active event switched to "${esc(activeName)}"!</strong> Attendees: <b>${esc(data.count ?? 0)}</b>. ESP32-S3 display switches within ~3s.`
+        );
+        showToast('ok', 'Active session switched', `"${activeName}" is now live on ESP32-S3.`);
+      } catch (err) {
+        console.error('Activate event error:', err);
+        const msg = err && err.message ? err.message : String(err);
+        setBoxStatus('eventsStatus', 'err', esc(msg));
+        showToast('err', 'Activation failed', msg);
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    }
+
+    // End Active Event Flow (exact dual path: on-chain set_event_active(false) OR admin stop signMessage)
+    async function endActiveEvent(eventPda, eventId, eventOrganizer, triggerBtn, statusBoxId) {
+      if (isEndingEvent) return;
+      const targetPda = eventPda || latestActiveEventPda;
+      const targetId = eventId || latestActiveEventId || 'current event';
+      const targetOrganizer = eventOrganizer || latestActiveOrganizer || '';
+      const boxId = statusBoxId || 'activeEventStatus';
+
+      if (!targetPda) {
+        setBoxStatus(boxId, 'err', 'No active event to end.');
+        return;
+      }
+
+      isEndingEvent = true;
+      const topBtn = document.getElementById('btnEndEvent');
+      if (topBtn) topBtn.disabled = true;
+      if (triggerBtn && triggerBtn !== topBtn) triggerBtn.disabled = true;
+
+      setBoxStatus(boxId, 'info', `Connecting organizer wallet to end "${esc(targetId)}"...`);
+      try {
+        if (!connectedWallet) {
+          await connectWallet();
+        }
+        if (adminPubkeys.length > 0 && !adminPubkeys.includes(connectedWallet.pubkey)) {
+          throw new Error(`Connected wallet (${shortKey(connectedWallet.pubkey)}) is not in the authorized admin list.`);
+        }
+
+        if (targetOrganizer && connectedWallet.pubkey === targetOrganizer) {
+          if (!window.solanaWeb3) {
+            throw new Error('Failed to load @solana/web3.js from CDN. Check internet connection.');
+          }
+
+          setBoxStatus(boxId, 'info', `Preparing on-chain close transaction for "${esc(targetId)}"...`);
+          const prepRes = await fetch('/api/events/end/prepare', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              event_pda: targetPda,
+              organizer: connectedWallet.pubkey
+            })
+          });
+          const prep = await parseJsonSafe(prepRes);
+          if (!prepRes.ok) {
+            throw new Error(prep.error || `Failed to prepare close transaction (HTTP ${prepRes.status})`);
+          }
+
+          setBoxStatus(boxId, 'info', `Please approve the set_event_active(false) transaction in ${esc(connectedWallet.name)}...`);
+          const tx = window.solanaWeb3.Transaction.from(b64ToBytes(prep.transaction_b64));
+          const signedTx = await connectedWallet.provider.signTransaction(tx);
+          const signedB64 = bytesToB64(signedTx.serialize());
+
+          setBoxStatus(boxId, 'info', 'Closing event on Solana Devnet &amp; switching ESP32-S3 to Standby...');
+          const endRes = await fetch('/api/events/end', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              signed_tx_b64: signedB64,
+              event_pda: prep.event_pda || targetPda,
+              organizer: connectedWallet.pubkey
+            })
+          });
+          const ended = await parseJsonSafe(endRes);
+          if (!endRes.ok) {
+            throw new Error(ended.error || `Failed to close event on-chain (HTTP ${endRes.status})`);
+          }
+
+          await Promise.all([refresh(), loadEvents()]);
+
+          const txUrl = safeUrl(ended.explorer_url);
+          const linkHtml = txUrl !== '#'
+            ? `<br/><a href="${esc(txUrl)}" target="_blank" rel="noopener">View Transaction on Solana Explorer &nearr;</a>`
+            : '';
+          const closedName = prep.event_id || targetId;
+          setBoxStatus(
+            boxId,
+            'ok',
+            `<strong>Event "${esc(closedName)}" closed on-chain &amp; ESP32 switched to Standby.</strong>${linkHtml}`
+          );
+          showToast('ok', 'Event closed on-chain', `"${closedName}" ended. ESP32-S3 entering Standby HUD.`);
+        } else {
+          if (typeof connectedWallet.provider.signMessage !== 'function') {
+            throw new Error(`${connectedWallet.name} does not support message signing.`);
+          }
+
+          const timestamp = Math.floor(Date.now() / 1000);
+          const message = 'attend-sol:stop:' + timestamp;
+          const msgBytes = new TextEncoder().encode(message);
+
+          setBoxStatus(boxId, 'info', `Please sign the Standby request in ${esc(connectedWallet.name)}...`);
+          const signed = await connectedWallet.provider.signMessage(msgBytes, 'utf8');
+          const rawSig = (signed && signed.signature) ? signed.signature : signed;
+          if (!rawSig || rawSig.length !== 64) {
+            throw new Error('Wallet returned an invalid 64-byte Ed25519 signature.');
+          }
+          const signature_b64 = bytesToB64(new Uint8Array(rawSig));
+
+          setBoxStatus(boxId, 'info', 'Switching terminal to Standby mode...');
+          const stopRes = await fetch('/api/events/stop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              organizer: connectedWallet.pubkey,
+              timestamp,
+              signature_b64
+            })
+          });
+          const stopped = await parseJsonSafe(stopRes);
+          if (!stopRes.ok) {
+            throw new Error(stopped.error || `Failed to switch terminal to Standby (HTTP ${stopRes.status})`);
+          }
+
+          await Promise.all([refresh(), loadEvents()]);
+          setBoxStatus(
+            boxId,
+            'ok',
+            '<strong>Terminal switched to Standby &mdash; ESP32 updates in ~3s.</strong>'
+          );
+          showToast('ok', 'Terminal on Standby', 'ESP32-S3 display switches to Standby HUD within ~3s.');
+        }
+      } catch (err) {
+        console.error('End event error:', err);
+        const msg = err && err.message ? err.message : String(err);
+        setBoxStatus(boxId, 'err', esc(msg));
+        showToast('err', 'End event failed', msg);
+      } finally {
+        isEndingEvent = false;
+        if (topBtn) topBtn.disabled = !latestActive;
+        if (triggerBtn && triggerBtn !== topBtn) triggerBtn.disabled = false;
+      }
+    }
+
+    // Hardware Terminal Telemetry (no QR ever rendered or mirrored on web)
+    function updateHardwareClockAndMirrorTick() {
+      const now = new Date();
+      const hh = String(now.getUTCHours()).padStart(2, '0');
+      const mm = String(now.getUTCMinutes()).padStart(2, '0');
+      const ss = String(now.getUTCSeconds()).padStart(2, '0');
+      const clockEl = document.getElementById('mirrorUtcClock');
+      if (clockEl) clockEl.textContent = `${hh}:${mm}:${ss} UTC`;
+    }
+
+    function updateHardwareMirror() {
+      const activeWrap = document.getElementById('mirrorActiveState');
+      const standbyWrap = document.getElementById('mirrorStandbyState');
+      const modeBadge = document.getElementById('hwModeBadge');
+      const telPill = document.getElementById('hwTelemetryPill');
+
+      if (latestActive) {
+        activeWrap.style.display = 'flex';
+        standbyWrap.style.display = 'none';
+        modeBadge.className = 'badge badge-live';
+        modeBadge.textContent = 'On-Site QR Active';
+        if (telPill) {
+          telPill.className = 'badge badge-live';
+          telPill.textContent = 'On-Site Only';
+        }
+
+        const barMain = document.getElementById('mirrorBarMain');
+        const barOk = document.getElementById('mirrorBarOk');
+        barMain.textContent = `${latestActiveEventId || 'event'} (#${latestActiveCount})`;
+        barOk.textContent = latestActiveLast || 'Waiting for scan...';
+        updateHardwareClockAndMirrorTick();
+      } else {
+        activeWrap.style.display = 'none';
+        standbyWrap.style.display = 'flex';
+        modeBadge.className = 'badge badge-standby';
+        modeBadge.textContent = 'Standby HUD';
+        if (telPill) {
+          telPill.className = 'badge badge-standby';
+          telPill.textContent = 'Standby';
+        }
+        updateHardwareClockAndMirrorTick();
+      }
+    }
+
+    // Proof Verifier: On-Chain Wallet Attendance Lookup
+    async function runWalletVerification(walletInput) {
+      const wallet = String(walletInput || '').trim();
+      const resultsWrap = document.getElementById('verifyResultsWrap');
+      const btn = document.getElementById('btnVerifyWallet');
+
+      if (!BASE58_PUBKEY_RE.test(wallet)) {
+        setBoxStatus('verifyStatus', 'err', 'Please enter a valid base58 Solana wallet public key (32&ndash;44 characters).');
+        resultsWrap.innerHTML = '';
+        return;
+      }
+
+      btn.disabled = true;
+      resultsWrap.innerHTML = '';
+      setBoxStatus('verifyStatus', 'info', `Scanning on-chain events for wallet <code style="font-family:var(--mono);">${esc(shortKey(wallet))}</code>...`);
+
+      try {
+        let events = eventsCache;
+        if (!eventsLoadedOnce || !events.length) {
+          events = await loadEvents(false);
+        }
+        if (!events || !events.length) {
+          setBoxStatus('verifyStatus', '', '');
+          resultsWrap.innerHTML = `<div class="empty">No on-chain events exist for this hardware terminal yet.</div>`;
+          return;
+        }
+
+        const matches = [];
+        let scanned = 0;
+        let failedCount = 0;
+        const queue = events.slice();
+        const concurrency = 3;
+
+        async function worker() {
+          while (queue.length > 0) {
+            const ev = queue.shift();
+            if (!ev) break;
+            try {
+              const res = await fetch(`/api/events/${encodeURIComponent(ev.event_pda)}/attendees`);
+              const data = await parseJsonSafe(res);
+              if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+              const list = Array.isArray(data.attendees) ? data.attendees : [];
+              for (const item of list) {
+                if (item && item.attendee === wallet) {
+                  matches.push({ event: ev, record: item });
+                }
+              }
+            } catch (_) {
+              failedCount++;
+            } finally {
+              scanned++;
+              setBoxStatus('verifyStatus', 'info', `Scanning on-chain events (${scanned}/${events.length})...`);
+            }
+          }
+        }
+
+        await Promise.all(Array.from({ length: Math.min(concurrency, events.length) }, () => worker()));
+
+        matches.sort((a, b) => Number(b.record.checked_in_at || 0) - Number(a.record.checked_in_at || 0));
+
+        if (failedCount > 0) {
+          setBoxStatus('verifyStatus', 'info', `Completed scan across ${events.length} events (${failedCount} event RPC call${failedCount === 1 ? '' : 's'} returned an error).`);
+        } else {
+          setBoxStatus('verifyStatus', '', '');
+        }
+
+        if (!matches.length) {
+          resultsWrap.innerHTML = `
+            <div class="empty" style="margin-top:0.75rem;background:var(--card-inner);border:1px solid var(--border);border-radius:10px;">
+              No attendance records found for <code style="font-family:var(--mono);color:var(--text);">${esc(wallet)}</code> across ${esc(events.length)} on-chain ${events.length === 1 ? 'event' : 'events'}.
+            </div>
+          `;
+          return;
+        }
+
+        let html = `
+          <div class="verify-summary-bar">
+            <div>
+              <strong style="color:var(--accent);">${esc(matches.length)} Verified ${matches.length === 1 ? 'Proof' : 'Proofs'} Found</strong>
+              <span style="color:var(--muted);"> for </span>
+              <code class="wallet-addr" title="${esc(wallet)}">${esc(shortKey(wallet))}</code>
+            </div>
+            <div class="wallet-cell">
+              <a href="${esc(safeUrl(explorerAddressUrl(wallet)))}" target="_blank" rel="noopener" style="font-size:0.8rem;font-weight:600;">Wallet on Explorer &nearr;</a>
+              <button type="button" class="btn-copy" data-copy-text="${esc(wallet)}" title="Copy Wallet Address">Copy</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event Session</th>
+                  <th>Status</th>
+                  <th>Checked In (UTC)</th>
+                  <th>Nonce</th>
+                  <th>Attendance PDA</th>
+                  <th>Proof</th>
+                </tr>
+              </thead>
+              <tbody>
+        `;
+
+        for (const m of matches) {
+          const ev = m.event;
+          const rec = m.record;
+          let badge;
+          if (!ev.is_active) badge = '<span class="badge badge-closed">Closed</span>';
+          else if (ev.is_current) badge = '<span class="badge badge-live">Live</span>';
+          else badge = '<span class="badge badge-open">Open</span>';
+
+          const proofUrl = safeUrl(rec.explorer_url || explorerAddressUrl(rec.attendance_pda));
+          const proofLabel = rec.proof_type === 'tx' ? 'View Tx' : 'View PDA';
+
+          html += `<tr>
+            <td class="inline-mono" style="font-weight:700;color:var(--text);">${esc(ev.event_id)}</td>
+            <td>${badge}</td>
+            <td class="inline-mono" style="white-space:nowrap;">${esc(formatUtcReadable(rec.checked_in_at))}</td>
+            <td class="inline-mono">${esc(rec.nonce ?? '—')}</td>
+            <td>
+              <div class="wallet-cell">
+                <code class="wallet-addr" title="${esc(rec.attendance_pda)}">${esc(shortKey(rec.attendance_pda))}</code>
+                <button type="button" class="btn-copy" data-copy-text="${esc(rec.attendance_pda)}" title="Copy Attendance PDA">Copy</button>
+              </div>
+            </td>
+            <td style="white-space:nowrap;"><a href="${esc(proofUrl)}" target="_blank" rel="noopener">${proofLabel} &nearr;</a></td>
+          </tr>`;
+        }
+
+        html += '</tbody></table></div>';
+        resultsWrap.innerHTML = html;
+        showToast('ok', 'Verification complete', `Found ${matches.length} verified attendance ${matches.length === 1 ? 'proof' : 'proofs'}.`);
+      } catch (err) {
+        console.error('Verify wallet error:', err);
+        const msg = err && err.message ? err.message : String(err);
+        setBoxStatus('verifyStatus', 'err', esc(msg));
+        showToast('err', 'Verification failed', msg);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    // 3-Second Live Polling Loop (/api/info ONLY — never /api/events)
+    async function refresh() {
+      try {
+        const res = await fetch('/api/info');
+        const data = await parseJsonSafe(res);
+        if (!res.ok) return;
+
+        currentCluster = data.cluster || 'devnet';
+        programId = data.program_id || '';
+        devicePubkey = data.device_pubkey || '';
+        adminPubkeys = Array.isArray(data.admin_pubkeys) ? data.admin_pubkeys : [];
+        latestActive = Boolean(data.active);
+        latestActiveCount = Number(data.count ?? 0);
+        latestActiveLast = data.last_attendee || '';
+        latestActiveEventId = data.event_id || '';
+        latestActiveEventPda = data.event_pda || '';
+        latestActiveOrganizer = data.organizer_pubkey || '';
+        latestActiveAttendees = Array.isArray(data.attendees) ? data.attendees : [];
+
+        // Sidebar Cluster Badge & Live Dot
+        document.getElementById('sidebarClusterText').textContent = clusterLabel(currentCluster);
+        const navLiveDot = document.getElementById('navLiveDot');
+        navLiveDot.classList.toggle('live', latestActive);
+
+        // Top Header Status Pill
+        const headerPill = document.getElementById('headerStatusPill');
+        const headerStatusText = document.getElementById('headerStatusText');
+        if (latestActive) {
+          headerPill.className = 'status-pill live';
+          headerStatusText.textContent = `LIVE • ${latestActiveEventId || 'ACTIVE'}`;
+        } else {
+          headerPill.className = 'status-pill standby';
+          headerStatusText.textContent = 'STANDBY';
+        }
+
+        // View 1: Live Session Active vs Standby
+        const activeContainer = document.getElementById('liveActiveContainer');
+        const standbyContainer = document.getElementById('liveStandbyContainer');
+        const liveFeedCard = document.getElementById('liveFeedCard');
+
+        if (latestActive) {
+          activeContainer.style.display = 'block';
+          standbyContainer.style.display = 'none';
+          liveFeedCard.style.display = 'block';
+
+          document.getElementById('heroEventId').textContent = latestActiveEventId || '—';
+          document.getElementById('kpiCount').textContent = String(latestActiveCount);
+          document.getElementById('kpiEventId').textContent = latestActiveEventId || '—';
+          document.getElementById('kpiLastCheckIn').textContent = latestActiveLast || 'Waiting for scan...';
+          document.getElementById('liveFeedTitle').textContent = latestActiveEventId
+            ? `Live Check-In Feed — ${latestActiveEventId}`
+            : 'Live Check-In Feed';
+
+          const endBtn = document.getElementById('btnEndEvent');
+          endBtn.disabled = isEndingEvent;
+
+          const pdaKey = `${latestActiveEventPda}|${currentCluster}`;
+          if (pdaKey !== lastLivePdaRenderKey) {
+            lastLivePdaRenderKey = pdaKey;
+            const pdaUrl = latestActiveEventPda ? safeUrl(explorerAddressUrl(latestActiveEventPda, currentCluster)) : '#';
+            const heroLink = document.getElementById('heroExplorerLink');
+            heroLink.href = pdaUrl;
+
+            const kpiPdaLink = document.getElementById('kpiEventPdaLink');
+            kpiPdaLink.href = pdaUrl;
+            kpiPdaLink.textContent = latestActiveEventPda ? `${shortKey(latestActiveEventPda)} ↗` : '—';
+            kpiPdaLink.title = latestActiveEventPda || '';
+
+            const copyPdaBtn = document.getElementById('btnCopyLivePda');
+            copyPdaBtn.dataset.copyText = latestActiveEventPda;
+            copyPdaBtn.style.display = latestActiveEventPda ? 'inline-block' : 'none';
+          }
+
+          renderLiveFeed();
+        } else {
+          activeContainer.style.display = 'none';
+          standbyContainer.style.display = 'block';
+          liveFeedCard.style.display = 'none';
+          lastLivePdaRenderKey = null;
+          lastLiveFeedFingerprint = null;
+          liveDisplayedAttendees = [];
+        }
+
+        // View 3: Hardware Terminal Pubkey & Mirror
+        const hwDevEl = document.getElementById('hwDevicePubkey');
+        const nextDev = devicePubkey || '—';
+        if (hwDevEl.textContent !== nextDev) hwDevEl.textContent = nextDev;
+        const copyHwBtn = document.getElementById('btnCopyHwDevice');
+        copyHwBtn.dataset.copyText = devicePubkey;
+        copyHwBtn.style.display = devicePubkey ? 'inline-block' : 'none';
+        updateHardwareMirror();
+
+        // View 4: Proof Verifier Program ID & Active Event PDA links
+        const progLink = document.getElementById('verifyProgramLink');
+        const copyProgBtn = document.getElementById('btnCopyProgramId');
+        if (programId) {
+          progLink.href = safeUrl(explorerAddressUrl(programId, currentCluster));
+          progLink.textContent = `${programId} ↗`;
+          progLink.title = programId;
+          copyProgBtn.dataset.copyText = programId;
+          copyProgBtn.style.display = 'inline-block';
+        } else {
+          progLink.href = '#';
+          progLink.textContent = '—';
+          copyProgBtn.dataset.copyText = '';
+          copyProgBtn.style.display = 'none';
+        }
+
+        const verifyEvLink = document.getElementById('verifyEventPdaLink');
+        const copyVerifyEvBtn = document.getElementById('btnCopyVerifyEventPda');
+        if (latestActive && latestActiveEventPda) {
+          verifyEvLink.href = safeUrl(explorerAddressUrl(latestActiveEventPda, currentCluster));
+          verifyEvLink.textContent = `${latestActiveEventPda} ↗`;
+          verifyEvLink.title = latestActiveEventPda;
+          copyVerifyEvBtn.dataset.copyText = latestActiveEventPda;
+          copyVerifyEvBtn.style.display = 'inline-block';
+        } else {
+          verifyEvLink.href = '#';
+          verifyEvLink.textContent = 'Standby — No Active Event';
+          verifyEvLink.title = '';
+          copyVerifyEvBtn.dataset.copyText = '';
+          copyVerifyEvBtn.style.display = 'none';
+        }
+
+        updateWalletUI();
+      } catch (err) {
+        console.error('Refresh error:', err);
+      }
+    }
+
+    // Delegated Global Click Listeners (No inline onclick)
+    document.addEventListener('click', (e) => {
+      const dismissBtn = e.target.closest('button[data-toast-dismiss]');
+      if (dismissBtn) {
+        const toast = dismissBtn.closest('.toast');
+        if (toast) {
+          if (toast._timer) clearTimeout(toast._timer);
+          if (toast.parentNode) toast.parentNode.removeChild(toast);
+        }
+        return;
+      }
+
+      const copyBtn = e.target.closest('button[data-copy-text]');
+      if (copyBtn) {
+        const text = copyBtn.dataset.copyText;
+        if (!text) return;
+        copyText(text, copyBtn);
+      }
+    });
+
+    // Header Wallet Controls
+    document.getElementById('btnHeaderWallet').addEventListener('click', async () => {
+      if (connectedWallet) {
+        await copyText(connectedWallet.pubkey, null, `Wallet ${shortKey(connectedWallet.pubkey)}`);
+        return;
+      }
+      try {
+        await connectWallet();
+      } catch (err) {
+        showToast('err', 'Wallet connection failed', err && err.message ? err.message : String(err));
+      }
+    });
+
+    document.getElementById('btnHeaderSwitchWallet').addEventListener('click', async () => {
+      try {
+        await connectWallet();
+      } catch (err) {
+        showToast('err', 'Wallet switch failed', err && err.message ? err.message : String(err));
+      }
+    });
+
+    // Live Session Actions
+    document.getElementById('btnEndEvent').addEventListener('click', (e) => {
+      endActiveEvent(
+        latestActiveEventPda,
+        latestActiveEventId,
+        latestActiveOrganizer,
+        e.currentTarget,
+        'activeEventStatus'
+      );
+    });
+
+    document.getElementById('btnStartNewEvent').addEventListener('click', () => {
+      navigateTo('events', { focusEventInput: true });
+    });
+
+    document.getElementById('btnBrowsePastEvents').addEventListener('click', () => {
+      navigateTo('events', { scrollToEventsTable: true });
+    });
+
+    document.getElementById('liveSearchInput').addEventListener('input', () => {
+      renderLiveFeed();
+    });
+
+    document.getElementById('btnLiveCopyAll').addEventListener('click', (e) => {
+      const wallets = liveDisplayedAttendees
+        .map(item => (item && item.attendee) ? String(item.attendee) : '')
+        .filter(Boolean);
+      if (!wallets.length) return;
+      copyText(wallets.join('\n'), e.currentTarget, `${wallets.length} ${wallets.length === 1 ? 'wallet' : 'wallets'} copied`);
+    });
+
+    document.getElementById('btnLiveExportCsv').addEventListener('click', () => {
+      exportAttendeesCsv(latestActiveEventId || 'active-session', liveDisplayedAttendees);
+    });
+
+    // Events & History Studio + Table + Inspector Actions
+    document.getElementById('newEventId').addEventListener('input', updateEventStudioPreview);
+
+    document.getElementById('createEventForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('newEventId');
+      const btn = document.getElementById('btnCreateEvent');
+      const eventId = input.value.trim();
+
+      if (!EVENT_ID_RE.test(eventId)) {
+        const msg = 'Event ID must be 1 to 16 characters using only letters, numbers, hyphens (-), or underscores (_).';
+        setBoxStatus('organizerStatus', 'err', msg);
+        showToast('err', 'Invalid Event ID', msg);
+        return;
+      }
+
+      btn.disabled = true;
+      setBoxStatus('activeEventStatus', '', '');
+      try {
+        if (!connectedWallet) {
+          setBoxStatus('organizerStatus', 'info', 'Connecting organizer wallet...');
+          await connectWallet();
+        }
+
+        if (!window.solanaWeb3) {
+          throw new Error('Failed to load @solana/web3.js from CDN. Check internet connection.');
+        }
+
+        setBoxStatus('organizerStatus', 'info', `Preparing on-chain event "${esc(eventId)}" on Solana Devnet...`);
+        const prepRes = await fetch('/api/events/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            event_id: eventId,
+            organizer: connectedWallet.pubkey
+          })
+        });
+        const prep = await parseJsonSafe(prepRes);
+        if (!prepRes.ok) {
+          throw new Error(prep.error || `Failed to prepare event transaction (HTTP ${prepRes.status})`);
+        }
+
+        setBoxStatus('organizerStatus', 'info', `Please approve the initialize_event transaction in ${esc(connectedWallet.name)} (Solana Devnet)...`);
+        const tx = window.solanaWeb3.Transaction.from(b64ToBytes(prep.transaction_b64));
+        const signedTx = await connectedWallet.provider.signTransaction(tx);
+        const signedB64 = bytesToB64(signedTx.serialize());
+
+        setBoxStatus('organizerStatus', 'info', 'Broadcasting transaction to Solana Devnet &amp; activating event...');
+        const createRes = await fetch('/api/events/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            signed_tx_b64: signedB64,
+            event_id: prep.event_id || eventId,
+            organizer: connectedWallet.pubkey
+          })
+        });
+        const created = await parseJsonSafe(createRes);
+        if (!createRes.ok) {
+          throw new Error(created.error || `Failed to create event (HTTP ${createRes.status})`);
+        }
+
+        input.value = '';
+        updateEventStudioPreview();
+        await Promise.all([refresh(), loadEvents(false)]);
+
+        const createdId = created.event_id || eventId;
+        const txUrl = safeUrl(created.explorer_url);
+        setBoxStatus('organizerStatus', 'ok', `
+          <strong>Event "${esc(createdId)}" created &amp; activated on Devnet!</strong><br/>
+          ESP32-S3 display switches automatically within ~3s.<br/>
+          <a href="${esc(txUrl)}" target="_blank" rel="noopener">View Transaction on Solana Explorer &nearr;</a>
+        `);
+        showToast('ok', 'Event created & activated', `"${createdId}" is now live on Solana Devnet.`);
+      } catch (err) {
+        console.error('Create event error:', err);
+        const msg = err && err.message ? err.message : String(err);
+        setBoxStatus('organizerStatus', 'err', esc(msg));
+        showToast('err', 'Create event failed', msg);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btnRefreshEvents').addEventListener('click', () => {
+      loadEvents(true);
+    });
+
+    document.getElementById('eventsTableWrap').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const eventPda = btn.dataset.pda;
+      const eventId = btn.dataset.eventId;
+      if (!eventPda) return;
+
+      if (action === 'inspect') {
+        inspectEventAttendees(eventPda, eventId || eventPda);
+      } else if (action === 'activate') {
+        activateEvent(eventPda, eventId || eventPda, btn);
+      } else if (action === 'end') {
+        endActiveEvent(eventPda, eventId || eventPda, btn.dataset.organizer || '', btn, 'eventsStatus');
+      }
+    });
+
+    document.getElementById('btnCloseInspector').addEventListener('click', () => {
+      inspectedEvent = null;
+      inspectedAttendees = [];
+      inspectedDisplayedAttendees = [];
+      document.getElementById('historyInspectorCard').classList.remove('open');
+      renderEventsTable(eventsCache);
+    });
+
+    document.getElementById('inspectorSearchInput').addEventListener('input', () => {
+      renderInspectorTable();
+    });
+
+    document.getElementById('btnInspectorCopyAll').addEventListener('click', (e) => {
+      const wallets = inspectedDisplayedAttendees
+        .map(item => (item && item.attendee) ? String(item.attendee) : '')
+        .filter(Boolean);
+      if (!wallets.length) return;
+      copyText(wallets.join('\n'), e.currentTarget, `${wallets.length} ${wallets.length === 1 ? 'wallet' : 'wallets'} copied`);
+    });
+
+    document.getElementById('btnInspectorExportCsv').addEventListener('click', () => {
+      exportAttendeesCsv(inspectedEvent ? inspectedEvent.event_id : 'event', inspectedDisplayedAttendees);
+    });
+
+    // Proof Verifier Actions
+    document.getElementById('btnUseConnectedWallet').addEventListener('click', () => {
+      if (!connectedWallet) return;
+      const inp = document.getElementById('verifyWalletInput');
+      inp.value = connectedWallet.pubkey;
+      runWalletVerification(connectedWallet.pubkey);
+    });
+
+    document.getElementById('verifyLookupForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      runWalletVerification(document.getElementById('verifyWalletInput').value);
+    });
+
+    // Hash Navigation Listener
+    window.addEventListener('hashchange', () => {
+      applyRoute(getRouteFromHash());
+    });
+
+    // Boot Sequence
+    updateEventStudioPreview();
+    applyRoute(getRouteFromHash());
+    refresh();
+    loadEvents(false);
+    setInterval(refresh, 3000);
+    setInterval(updateHardwareClockAndMirrorTick, 1000);
+  </script>
+</body>
+</html>
