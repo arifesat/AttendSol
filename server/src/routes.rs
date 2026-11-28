@@ -1,9 +1,10 @@
 use axum::extract::{Path as AxumPath, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::Json;
-use base64::engine::general_purpose::STANDARD as B64_STD;
+use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine;
+use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,14 +18,38 @@ use crate::solana::{
     derive_attendance_pda, derive_event_pda, encode_pubkey, short_pubkey, validate_attendance_tx,
     validate_initialize_event_tx, validate_set_event_active_tx, verify_device_signature,
     verify_ed25519_signature, OnChainAttendance, SolanaRpcClient, MAX_FUTURE_SKEW_SECS,
-    MAX_QR_CLAIM_AGE_SECS,
+    MAX_QR_AGE_SECS, MAX_QR_CLAIM_AGE_SECS,
 };
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const ATTEND_HTML: &str = include_str!("../static/attend.html");
+const SOLANA_WEB3_JS: &str = include_str!("../static/vendor/solana-web3.iife.min.js");
 
 /// Allowed timestamp window (seconds) for signed organizer activation/stop challenges.
 pub const MAX_ACTIVATE_SKEW_SECS: i64 = 60;
+
+/// Retention duration (seconds) for tracked QR nonces (Claimed / Submitting / Burned):
+/// `MAX_QR_AGE_SECS + MAX_FUTURE_SKEW_SECS + 60` = 110s, well past on-chain expiry.
+pub const NONCE_RETENTION_SECS: i64 = MAX_QR_AGE_SECS + MAX_FUTURE_SKEW_SECS + 60;
+
+/// Hard cap on in-memory tracked nonces to prevent unbounded memory growth / DoS.
+pub const MAX_TRACKED_NONCES: usize = 10_000;
+
+/// Retention duration (seconds) for used admin activation/stop signatures:
+/// `2 * MAX_ACTIVATE_SKEW_SECS + 10` = 130s.
+pub const ADMIN_SIG_RETENTION_SECS: i64 = 2 * MAX_ACTIVATE_SKEW_SECS + 10;
+
+/// Hard cap on in-memory tracked admin signatures.
+pub const MAX_TRACKED_ADMIN_SIGS: usize = 10_000;
+
+/// Admin QR session token TTL (1 hour).
+pub const ADMIN_SESSION_TTL_SECS: i64 = 3_600;
+
+/// Hard cap on concurrent in-memory admin sessions.
+pub const MAX_ADMIN_SESSIONS: usize = 256;
+
+/// Expected hardware QR rotation interval (seconds), matching firmware `QR_ROTATE_SECS`.
+pub const QR_ROTATE_INTERVAL_SECS: i64 = 12;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AttendeeEntry {
@@ -70,11 +95,34 @@ pub struct ActiveEvent {
     pub recent: Vec<AttendeeEntry>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NonceStatus {
+    Claimed,
+    Submitting,
+    Burned,
+}
+
 #[derive(Clone, Debug)]
 pub struct ClaimedNonce {
     pub attendee: String,
+    pub qr_timestamp: i64,
     pub claimed_at: i64,
-    pub burned: bool,
+    pub status: NonceStatus,
+}
+
+#[derive(Clone, Debug)]
+pub struct LatestDeviceQr {
+    pub event_id: String,
+    pub timestamp: i64,
+    pub nonce: u64,
+    pub signature_b64url: String,
+    pub reported_at: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdminSession {
+    pub pubkey: [u8; 32],
+    pub expires_at: i64,
 }
 
 #[derive(Default)]
@@ -82,6 +130,9 @@ pub struct ActiveEventState {
     pub current: Option<ActiveEvent>,
     pub tx_sigs: HashMap<String, String>,
     pub claimed_nonces: HashMap<(String, u64), ClaimedNonce>,
+    pub used_admin_sigs: HashMap<[u8; 64], i64>,
+    pub latest_qr: Option<LatestDeviceQr>,
+    pub admin_sessions: HashMap<String, AdminSession>,
     pub rotate_seq: u64,
 }
 
@@ -91,6 +142,7 @@ pub struct AppState {
     pub device_pubkey: [u8; 32],
     pub admin_pubkeys: Vec<[u8; 32]>,
     pub cluster: String,
+    pub public_base_url: Option<String>,
     pub active_event_path: PathBuf,
     pub active: RwLock<ActiveEventState>,
 }
@@ -335,6 +387,22 @@ pub async fn attend_page() -> Html<&'static str> {
     Html(ATTEND_HTML)
 }
 
+pub async fn solana_web3_js() -> impl IntoResponse {
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable",
+            ),
+        ],
+        SOLANA_WEB3_JS,
+    )
+}
+
 pub async fn health(State(state): State<SharedState>) -> impl IntoResponse {
     let active = state.active.read().await;
     let (is_active, event_id, event_pda) = match &active.current {
@@ -351,7 +419,8 @@ pub async fn health(State(state): State<SharedState>) -> impl IntoResponse {
         "event_id": event_id,
         "event_pda": event_pda,
         "program_id": encode_pubkey(&state.program_id),
-        "cluster": state.cluster
+        "cluster": state.cluster,
+        "server_time": now_unix()
     }))
 }
 
@@ -490,6 +559,35 @@ pub struct PrepareResponse {
     pub expires_in_secs: i64,
 }
 
+fn prune_claimed_nonces(claimed_nonces: &mut HashMap<(String, u64), ClaimedNonce>, now: i64) {
+    claimed_nonces.retain(|_, v| now - v.qr_timestamp <= NONCE_RETENTION_SECS);
+}
+
+async fn record_or_reject_admin_sig(
+    state: &SharedState,
+    sig_bytes: [u8; 64],
+    now: i64,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let mut active = state.active.write().await;
+    active
+        .used_admin_sigs
+        .retain(|_, ts| now - *ts <= ADMIN_SIG_RETENTION_SECS);
+    if active.used_admin_sigs.contains_key(&sig_bytes) {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "This signed admin challenge has already been used. Please sign a fresh request.",
+        ));
+    }
+    if active.used_admin_sigs.len() >= MAX_TRACKED_ADMIN_SIGS {
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server busy: admin signature replay table is full. Please retry shortly.",
+        ));
+    }
+    active.used_admin_sigs.insert(sig_bytes, now);
+    Ok(())
+}
+
 /// Verify the ESP32-S3 hardware Ed25519 signature and return an unsigned Solana transaction
 /// containing `[Ed25519SigVerify, attend_sol::record_attendance]`.
 pub async fn prepare_attendance(
@@ -550,29 +648,50 @@ pub async fn prepare_attendance(
     let nonce_key = (event_pda_b58.clone(), req.n);
     {
         let mut active = state.active.write().await;
-        active
-            .claimed_nonces
-            .retain(|_, v| v.burned || now - v.claimed_at <= 120);
+        prune_claimed_nonces(&mut active.claimed_nonces, now);
         if let Some(entry) = active.claimed_nonces.get(&nonce_key) {
-            if entry.burned {
-                return Err(api_err(
-                    StatusCode::CONFLICT,
-                    "This single-use QR code has already been used. Please scan a fresh QR on the ESP32-S3 display.",
-                ));
-            }
-            if entry.attendee != attendee_b58 {
-                return Err(api_err(
-                    StatusCode::CONFLICT,
-                    "This single-use QR code was already claimed by another attendee. Please scan a fresh QR on the ESP32-S3 display.",
-                ));
+            match entry.status {
+                NonceStatus::Burned => {
+                    return Err(api_err(
+                        StatusCode::CONFLICT,
+                        "This single-use QR code has already been used. Please scan a fresh QR on the ESP32-S3 display.",
+                    ));
+                }
+                NonceStatus::Submitting => {
+                    return Err(api_err(
+                        StatusCode::CONFLICT,
+                        "This single-use QR code is currently being submitted. Please wait or scan a fresh QR on the ESP32-S3 display.",
+                    ));
+                }
+                NonceStatus::Claimed => {
+                    if entry.attendee != attendee_b58 {
+                        return Err(api_err(
+                            StatusCode::CONFLICT,
+                            "This single-use QR code was already claimed by another attendee. Please scan a fresh QR on the ESP32-S3 display.",
+                        ));
+                    }
+                    if entry.qr_timestamp != req.t {
+                        return Err(api_err(
+                            StatusCode::CONFLICT,
+                            "This single-use QR nonce was already claimed with a different timestamp.",
+                        ));
+                    }
+                }
             }
         } else {
+            if active.claimed_nonces.len() >= MAX_TRACKED_NONCES {
+                return Err(api_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Server busy: active nonce capacity reached. Please retry shortly.",
+                ));
+            }
             active.claimed_nonces.insert(
                 nonce_key,
                 ClaimedNonce {
                     attendee: attendee_b58,
+                    qr_timestamp: req.t,
                     claimed_at: now,
-                    burned: false,
+                    status: NonceStatus::Claimed,
                 },
             );
         }
@@ -629,10 +748,10 @@ pub async fn submit_attendance(
     State(state): State<SharedState>,
     Json(req): Json<SubmitRequest>,
 ) -> Result<Json<SubmitResponse>, (StatusCode, Json<serde_json::Value>)> {
-    let active_event_pda = {
+    let (active_event_id, active_event_pda) = {
         let active = state.active.read().await;
         match &active.current {
-            Some(ev) => ev.event_pda,
+            Some(ev) => (ev.event_id.clone(), ev.event_pda),
             None => {
                 return Err(api_err(
                     StatusCode::BAD_REQUEST,
@@ -642,37 +761,78 @@ pub async fn submit_attendance(
         }
     };
 
-    let validated = validate_attendance_tx(&req.signed_tx_b64, &state.program_id, &active_event_pda)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let validated = validate_attendance_tx(
+        &req.signed_tx_b64,
+        &state.program_id,
+        &active_event_pda,
+        &active_event_id,
+        &state.device_pubkey,
+    )
+    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
 
     let attendee_b58 = encode_pubkey(&validated.attendee);
     let attendance_pda_b58 = encode_pubkey(&validated.attendance_pda);
     let event_pda_b58 = encode_pubkey(&active_event_pda);
     let nonce_key = (event_pda_b58.clone(), validated.nonce);
 
+    // Atomically validate prior /api/prepare claim and transition Claimed -> Submitting under write lock.
     {
-        let active = state.active.read().await;
-        if let Some(entry) = active.claimed_nonces.get(&nonce_key) {
-            if entry.burned {
+        let now = now_unix();
+        let mut active = state.active.write().await;
+        prune_claimed_nonces(&mut active.claimed_nonces, now);
+        let Some(entry) = active.claimed_nonces.get_mut(&nonce_key) else {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                "This QR nonce has not been claimed via /api/prepare or has expired. Please scan a fresh QR on the ESP32-S3 display.",
+            ));
+        };
+        match entry.status {
+            NonceStatus::Burned => {
                 return Err(api_err(
                     StatusCode::CONFLICT,
                     "This single-use QR nonce has already been used.",
                 ));
             }
-            if entry.attendee != attendee_b58 {
+            NonceStatus::Submitting => {
                 return Err(api_err(
                     StatusCode::CONFLICT,
-                    "This single-use QR nonce is claimed by another wallet.",
+                    "This single-use QR nonce is already being submitted.",
                 ));
+            }
+            NonceStatus::Claimed => {
+                if entry.attendee != attendee_b58 {
+                    return Err(api_err(
+                        StatusCode::CONFLICT,
+                        "This single-use QR nonce is claimed by another wallet.",
+                    ));
+                }
+                if entry.qr_timestamp != validated.timestamp {
+                    return Err(api_err(
+                        StatusCode::CONFLICT,
+                        "Transaction QR timestamp does not match the claimed nonce.",
+                    ));
+                }
+                entry.status = NonceStatus::Submitting;
             }
         }
     }
 
-    let tx_sig = state
-        .rpc
-        .send_signed_transaction(&req.signed_tx_b64)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let tx_sig = match state.rpc.send_signed_transaction(&req.signed_tx_b64).await {
+        Ok(sig) => sig,
+        Err(e) => {
+            // Roll back Submitting -> Claimed if broadcast failed before landing on-chain.
+            let mut active = state.active.write().await;
+            if let Some(entry) = active.claimed_nonces.get_mut(&nonce_key) {
+                if entry.status == NonceStatus::Submitting
+                    && entry.attendee == attendee_b58
+                    && entry.qr_timestamp == validated.timestamp
+                {
+                    entry.status = NonceStatus::Claimed;
+                }
+            }
+            return Err(api_err(StatusCode::BAD_REQUEST, e));
+        }
+    };
 
     state
         .rpc
@@ -697,16 +857,31 @@ pub async fn submit_attendance(
     let short = short_pubkey(&attendee_b58);
 
     let count = {
+        let now = now_unix();
         let mut active = state.active.write().await;
+        prune_claimed_nonces(&mut active.claimed_nonces, now);
+        let claimed_at = active
+            .claimed_nonces
+            .get(&nonce_key)
+            .map(|e| e.claimed_at)
+            .unwrap_or(now);
         active.claimed_nonces.insert(
             nonce_key,
             ClaimedNonce {
                 attendee: attendee_b58.clone(),
-                claimed_at: now_unix(),
-                burned: true,
+                qr_timestamp: validated.timestamp,
+                claimed_at,
+                status: NonceStatus::Burned,
             },
         );
         active.rotate_seq = active.rotate_seq.wrapping_add(1);
+        if active
+            .latest_qr
+            .as_ref()
+            .is_some_and(|qr| qr.event_id == active_event_id && qr.nonce == validated.nonce)
+        {
+            active.latest_qr = None;
+        }
         active
             .tx_sigs
             .insert(attendance_pda_b58.clone(), tx_sig.clone());
@@ -722,7 +897,7 @@ pub async fn submit_attendance(
                         attendee: attendee_b58.clone(),
                         attendee_short: short,
                         attendance_pda: attendance_pda_b58,
-                        checked_in_at: now_unix(),
+                        checked_in_at: now,
                         nonce: validated.nonce,
                         tx_signature: Some(tx_sig.clone()),
                         explorer_url: explorer.clone(),
@@ -1000,6 +1175,7 @@ pub async fn create_event(
             last_attendee: None,
             recent: Vec::new(),
         });
+        active.latest_qr = None;
         active.rotate_seq = active.rotate_seq.wrapping_add(1);
     }
 
@@ -1086,6 +1262,8 @@ pub async fn activate_event(
     verify_ed25519_signature(&organizer, challenge.as_bytes(), &sig_bytes)
         .map_err(|_| api_err(StatusCode::UNAUTHORIZED, "Invalid organizer wallet signature"))?;
 
+    record_or_reject_admin_sig(&state, sig_bytes, now).await?;
+
     let on_chain_event = state
         .rpc
         .fetch_event_account(&state.program_id, &event_pda)
@@ -1133,6 +1311,7 @@ pub async fn activate_event(
             last_attendee: entries.first().map(|a| a.attendee_short.clone()),
             recent: entries,
         });
+        active.latest_qr = None;
         active.rotate_seq = active.rotate_seq.wrapping_add(1);
         synced_count
     };
@@ -1310,6 +1489,7 @@ pub async fn end_event(
             .is_some_and(|cur| cur.event_pda == event_pda);
         if was_current {
             active.current = None;
+            active.latest_qr = None;
         }
         (was_current, active.current.is_none())
     };
@@ -1384,9 +1564,12 @@ pub async fn stop_event(
     verify_ed25519_signature(&organizer, challenge.as_bytes(), &sig_bytes)
         .map_err(|_| api_err(StatusCode::UNAUTHORIZED, "Invalid organizer wallet signature"))?;
 
+    record_or_reject_admin_sig(&state, sig_bytes, now).await?;
+
     {
         let mut active = state.active.write().await;
         active.current = None;
+        active.latest_qr = None;
     }
 
     if let Err(e) = save_persisted_standby(&state.active_event_path) {
@@ -1404,10 +1587,469 @@ pub async fn stop_event(
     }))
 }
 
+#[derive(Deserialize)]
+pub struct EspQrReportRequest {
+    pub e: String,
+    pub t: i64,
+    #[serde(deserialize_with = "deserialize_u64_from_string_or_int")]
+    pub n: u64,
+    pub s: String,
+}
+
+/// `POST /api/esp-qr` — accept a hardware-signed rotating QR payload from the ESP32-S3.
+/// Verified strictly against `DEVICE_PUBKEY` so only the physical terminal can update the mirror.
+pub async fn esp_report_qr(
+    State(state): State<SharedState>,
+    Json(req): Json<EspQrReportRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let (active_event_id, active_event_pda) = {
+        let active = state.active.read().await;
+        match &active.current {
+            Some(ev) => (ev.event_id.clone(), ev.event_pda),
+            None => {
+                return Err(api_err(
+                    StatusCode::BAD_REQUEST,
+                    "No active event right now",
+                ));
+            }
+        }
+    };
+
+    if req.e != active_event_id {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Event mismatch: QR is for '{}', active event is '{}'",
+                req.e, active_event_id
+            ),
+        ));
+    }
+
+    let now = now_unix();
+    let age = now - req.t;
+    if age < -MAX_FUTURE_SKEW_SECS {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "QR timestamp is in the future (check ESP32 SNTP clock)",
+        ));
+    }
+    if age > MAX_QR_CLAIM_AGE_SECS {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("QR payload expired ({age}s old, max {MAX_QR_CLAIM_AGE_SECS}s)"),
+        ));
+    }
+
+    let sig_bytes = decode_signature(&req.s)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("Invalid QR signature: {e}")))?;
+    let message = build_attendance_message(&req.e, req.t, req.n);
+    verify_device_signature(&state.device_pubkey, message.as_bytes(), &sig_bytes)
+        .map_err(|e| api_err(StatusCode::UNAUTHORIZED, e))?;
+
+    let event_pda_b58 = encode_pubkey(&active_event_pda);
+    let nonce_key = (event_pda_b58, req.n);
+    let sig_b64url = B64_URL.encode(sig_bytes);
+
+    {
+        let mut active = state.active.write().await;
+        prune_claimed_nonces(&mut active.claimed_nonces, now);
+        if let Some(entry) = active.claimed_nonces.get(&nonce_key) {
+            if entry.status == NonceStatus::Burned {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "This single-use QR nonce has already been burned.",
+                ));
+            }
+        }
+
+        let still_same_active = active
+            .current
+            .as_ref()
+            .is_some_and(|ev| ev.event_id == req.e);
+        if !still_same_active {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                "Active event changed while verifying QR report",
+            ));
+        }
+
+        let is_older = active
+            .latest_qr
+            .as_ref()
+            .is_some_and(|existing| existing.event_id == req.e && req.t < existing.timestamp);
+        if !is_older {
+            active.latest_qr = Some(LatestDeviceQr {
+                event_id: req.e,
+                timestamp: req.t,
+                nonce: req.n,
+                signature_b64url: sig_b64url,
+                reported_at: now,
+            });
+        }
+    }
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminAuthRequest {
+    pub organizer: String,
+    pub timestamp: i64,
+    pub signature_b64: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminAuthResponse {
+    pub ok: bool,
+    pub token: String,
+    pub admin: String,
+    pub expires_in_secs: i64,
+}
+
+fn no_store_headers() -> [(header::HeaderName, &'static str); 2] {
+    [
+        (
+            header::CACHE_CONTROL,
+            "no-store, no-cache, must-revalidate",
+        ),
+        (header::PRAGMA, "no-cache"),
+    ]
+}
+
+/// `POST /api/admin/auth` — authenticate an `ADMIN_PUBKEYS` wallet via signed Ed25519 challenge
+/// and issue a short-lived in-memory bearer token for admin-only endpoints (such as `/api/admin/qr`).
+pub async fn admin_auth(
+    State(state): State<SharedState>,
+    Json(req): Json<AdminAuthRequest>,
+) -> Result<([(header::HeaderName, &'static str); 2], Json<AdminAuthResponse>), (StatusCode, Json<serde_json::Value>)> {
+    let organizer = decode_pubkey(&req.organizer)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("Invalid organizer pubkey: {e}")))?;
+
+    if !state.is_admin(&organizer) {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "Connected wallet is not authorized as an admin (not in ADMIN_PUBKEYS)",
+        ));
+    }
+
+    let now = now_unix();
+    if (now - req.timestamp).abs() > MAX_ACTIVATE_SKEW_SECS {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Admin sign-in timestamp expired or too far in the future (allowed +/-{MAX_ACTIVATE_SKEW_SECS}s)"
+            ),
+        ));
+    }
+
+    let sig_bytes = decode_signature_b64(&req.signature_b64)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("Invalid signature_b64: {e}")))?;
+
+    let organizer_b58 = encode_pubkey(&organizer);
+    let challenge = format!("attend-sol:admin-auth:{organizer_b58}:{}", req.timestamp);
+    verify_ed25519_signature(&organizer, challenge.as_bytes(), &sig_bytes)
+        .map_err(|_| api_err(StatusCode::UNAUTHORIZED, "Invalid admin wallet signature"))?;
+
+    record_or_reject_admin_sig(&state, sig_bytes, now).await?;
+
+    let mut token_bytes = [0u8; 32];
+    getrandom::getrandom(&mut token_bytes)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("RNG error: {e}")))?;
+    let token = B64_URL.encode(token_bytes);
+
+    {
+        let mut active = state.active.write().await;
+        active.admin_sessions.retain(|_, sess| sess.expires_at > now);
+        if active.admin_sessions.len() >= MAX_ADMIN_SESSIONS {
+            return Err(api_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server busy: admin session limit reached. Please retry shortly.",
+            ));
+        }
+        active.admin_sessions.insert(
+            token.clone(),
+            AdminSession {
+                pubkey: organizer,
+                expires_at: now + ADMIN_SESSION_TTL_SECS,
+            },
+        );
+    }
+
+    tracing::info!(admin = %organizer_b58, "Authenticated admin QR session");
+
+    Ok((
+        no_store_headers(),
+        Json(AdminAuthResponse {
+            ok: true,
+            token,
+            admin: organizer_b58,
+            expires_in_secs: ADMIN_SESSION_TTL_SECS,
+        }),
+    ))
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+async fn require_admin_session(
+    state: &SharedState,
+    headers: &HeaderMap,
+    now: i64,
+) -> Result<[u8; 32], (StatusCode, Json<serde_json::Value>)> {
+    let token = extract_bearer_token(headers).ok_or_else(|| {
+        api_err(
+            StatusCode::UNAUTHORIZED,
+            "Admin sign-in required. Sign the admin challenge with an authorized wallet.",
+        )
+    })?;
+
+    let active = state.active.read().await;
+    let Some(sess) = active.admin_sessions.get(token) else {
+        return Err(api_err(
+            StatusCode::UNAUTHORIZED,
+            "Admin session invalid or signed out. Please sign in again.",
+        ));
+    };
+    if sess.expires_at <= now || !state.is_admin(&sess.pubkey) {
+        return Err(api_err(
+            StatusCode::UNAUTHORIZED,
+            "Admin session expired. Please sign in again.",
+        ));
+    }
+    Ok(sess.pubkey)
+}
+
+/// `POST /api/admin/logout` — revoke the current admin bearer token.
+pub async fn admin_logout(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Json<serde_json::Value> {
+    if let Some(token) = extract_bearer_token(&headers) {
+        let mut active = state.active.write().await;
+        active.admin_sessions.remove(token);
+    }
+    Json(serde_json::json!({ "ok": true }))
+}
+
+fn resolve_public_base_url(state: &AppState, headers: &HeaderMap) -> String {
+    if let Some(base) = &state.public_base_url {
+        return base.clone();
+    }
+
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| {
+            !h.is_empty()
+                && h.len() <= 253
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+        })
+    else {
+        return String::new();
+    };
+
+    let forwarded_proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|p| *p == "https" || *p == "http");
+
+    let origin_proto = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| {
+            if o.starts_with("https://") {
+                Some("https")
+            } else if o.starts_with("http://") {
+                Some("http")
+            } else {
+                None
+            }
+        });
+
+    let scheme = forwarded_proto.or(origin_proto).unwrap_or_else(|| {
+        if host.starts_with("localhost")
+            || host.starts_with("127.0.0.1")
+            || host.starts_with("[::1]")
+        {
+            "http"
+        } else {
+            "https"
+        }
+    });
+
+    format!("{scheme}://{host}")
+}
+
+/// Render a QR code into a compact crisp SVG with horizontal run-length path merging.
+pub fn render_qr_svg(data: &str) -> Result<String, String> {
+    use std::fmt::Write;
+
+    let qr = QrCode::encode_text(data, QrCodeEcc::Medium)
+        .map_err(|e| format!("QR encode error: {e:?}"))?;
+    let border: i32 = 2;
+    let size = qr.size();
+    let dim = size + border * 2;
+    let mut path = String::with_capacity((size * size * 2) as usize);
+
+    for y in 0..size {
+        let mut x = 0;
+        while x < size {
+            if qr.get_module(x, y) {
+                let start_x = x;
+                while x < size && qr.get_module(x, y) {
+                    x += 1;
+                }
+                let run = x - start_x;
+                let _ = write!(path, "M{},{}h{run}v1h-{run}z", start_x + border, y + border);
+            } else {
+                x += 1;
+            }
+        }
+    }
+
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {dim} {dim}\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/><path d=\"{path}\" fill=\"#000000\"/></svg>"
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminQrResponse {
+    pub active: bool,
+    pub available: bool,
+    pub event_id: Option<String>,
+    pub event_pda: Option<String>,
+    pub count: u64,
+    pub last_attendee: Option<String>,
+    pub timestamp: Option<i64>,
+    pub nonce: Option<String>,
+    pub claim_expires_in_secs: Option<i64>,
+    pub rotate_in_secs: Option<i64>,
+    pub qr_url: Option<String>,
+    pub qr_svg: Option<String>,
+}
+
+/// `GET /api/admin/qr` — return the latest hardware-signed QR SVG exclusively to authenticated admins.
+pub async fn admin_qr(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Result<([(header::HeaderName, &'static str); 2], Json<AdminQrResponse>), (StatusCode, Json<serde_json::Value>)> {
+    let now = now_unix();
+    let _admin_pubkey = require_admin_session(&state, &headers, now).await?;
+
+    let (ev_opt, qr_opt) = {
+        let active = state.active.read().await;
+        (active.current.clone(), active.latest_qr.clone())
+    };
+
+    let Some(ev) = ev_opt else {
+        return Ok((
+            no_store_headers(),
+            Json(AdminQrResponse {
+                active: false,
+                available: false,
+                event_id: None,
+                event_pda: None,
+                count: 0,
+                last_attendee: None,
+                timestamp: None,
+                nonce: None,
+                claim_expires_in_secs: None,
+                rotate_in_secs: None,
+                qr_url: None,
+                qr_svg: None,
+            }),
+        ));
+    };
+
+    let event_pda_b58 = encode_pubkey(&ev.event_pda);
+
+    let Some(qr) = qr_opt.filter(|q| q.event_id == ev.event_id) else {
+        return Ok((
+            no_store_headers(),
+            Json(AdminQrResponse {
+                active: true,
+                available: false,
+                event_id: Some(ev.event_id),
+                event_pda: Some(event_pda_b58),
+                count: ev.count,
+                last_attendee: ev.last_attendee,
+                timestamp: None,
+                nonce: None,
+                claim_expires_in_secs: None,
+                rotate_in_secs: None,
+                qr_url: None,
+                qr_svg: None,
+            }),
+        ));
+    };
+
+    let age = now - qr.timestamp;
+    if !(-MAX_FUTURE_SKEW_SECS..=MAX_QR_CLAIM_AGE_SECS).contains(&age) {
+        return Ok((
+            no_store_headers(),
+            Json(AdminQrResponse {
+                active: true,
+                available: false,
+                event_id: Some(ev.event_id),
+                event_pda: Some(event_pda_b58),
+                count: ev.count,
+                last_attendee: ev.last_attendee,
+                timestamp: None,
+                nonce: None,
+                claim_expires_in_secs: None,
+                rotate_in_secs: None,
+                qr_url: None,
+                qr_svg: None,
+            }),
+        ));
+    }
+
+    let base_url = resolve_public_base_url(&state, &headers);
+    let qr_url = format!(
+        "{base_url}/a?e={}&t={}&n={}&s={}",
+        qr.event_id, qr.timestamp, qr.nonce, qr.signature_b64url
+    );
+    let qr_svg = render_qr_svg(&qr_url)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok((
+        no_store_headers(),
+        Json(AdminQrResponse {
+            active: true,
+            available: true,
+            event_id: Some(ev.event_id),
+            event_pda: Some(event_pda_b58),
+            count: ev.count,
+            last_attendee: ev.last_attendee,
+            timestamp: Some(qr.timestamp),
+            nonce: Some(qr.nonce.to_string()),
+            claim_expires_in_secs: Some((MAX_QR_CLAIM_AGE_SECS - age).max(0)),
+            rotate_in_secs: Some((QR_ROTATE_INTERVAL_SECS - age).max(0)),
+            qr_url: Some(qr_url),
+            qr_svg: Some(qr_svg),
+        }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
+    use crate::solana::sign_single_signer_legacy_tx;
     use ed25519_dalek::{Signer, SigningKey};
 
     fn test_state(device_sk: &SigningKey, admin_pk: [u8; 32]) -> SharedState {
@@ -1424,6 +2066,7 @@ mod tests {
             device_pubkey,
             admin_pubkeys,
             cluster: "devnet".to_string(),
+            public_base_url: None,
             active_event_path: std::env::temp_dir().join("attend_sol_test_active_event.json"),
             active: RwLock::new(ActiveEventState {
                 current: Some(ActiveEvent {
@@ -1436,6 +2079,9 @@ mod tests {
                 }),
                 tx_sigs: HashMap::new(),
                 claimed_nonces: HashMap::new(),
+                used_admin_sigs: HashMap::new(),
+                latest_qr: None,
+                admin_sessions: HashMap::new(),
                 rotate_seq: 0,
             }),
         })
@@ -1715,8 +2361,10 @@ mod tests {
     async fn test_single_use_nonce_locking_and_burn_conflicts() {
         let sk = SigningKey::from_bytes(&[5u8; 32]);
         let state = test_state(&sk, [33u8; 32]);
-        let wallet_a = [41u8; 32];
-        let wallet_b = [42u8; 32];
+        let wallet_a_sk = SigningKey::from_bytes(&[41u8; 32]);
+        let wallet_b_sk = SigningKey::from_bytes(&[42u8; 32]);
+        let wallet_a = wallet_a_sk.verifying_key().to_bytes();
+        let wallet_b = wallet_b_sk.verifying_key().to_bytes();
         let wallet_a_b58 = encode_pubkey(&wallet_a);
         let wallet_b_b58 = encode_pubkey(&wallet_b);
         let event_pda = state.active.read().await.current.as_ref().unwrap().event_pda;
@@ -1728,23 +2376,34 @@ mod tests {
         let sig_bytes = sk.sign(msg.as_bytes()).to_bytes();
         let sig = B64_URL.encode(sig_bytes);
 
-        // Seed stale unburned (>120s) and stale burned (>120s) entries to verify pruning rules.
+        // Seed expired claimed (>110s), expired burned (>110s), and fresh burned (<=110s) entries.
         {
             let mut active = state.active.write().await;
             active.claimed_nonces.insert(
                 (event_pda_b58.clone(), 1111),
                 ClaimedNonce {
                     attendee: wallet_a_b58.clone(),
+                    qr_timestamp: now - 150,
                     claimed_at: now - 150,
-                    burned: false,
+                    status: NonceStatus::Claimed,
                 },
             );
             active.claimed_nonces.insert(
                 (event_pda_b58.clone(), 2222),
                 ClaimedNonce {
                     attendee: wallet_a_b58.clone(),
+                    qr_timestamp: now - 150,
                     claimed_at: now - 150,
-                    burned: true,
+                    status: NonceStatus::Burned,
+                },
+            );
+            active.claimed_nonces.insert(
+                (event_pda_b58.clone(), 3333),
+                ClaimedNonce {
+                    attendee: wallet_a_b58.clone(),
+                    qr_timestamp: now - 30,
+                    claimed_at: now - 30,
+                    status: NonceStatus::Burned,
                 },
             );
         }
@@ -1765,17 +2424,19 @@ mod tests {
         .expect("dummy RPC should fail after nonce claim");
         assert_eq!(err_a.0, StatusCode::BAD_GATEWAY);
 
-        // Verify pruning and Wallet A's claim entry.
+        // Verify pruning: both expired Claimed and expired Burned (>110s) pruned; fresh Burned kept.
         {
             let active = state.active.read().await;
             assert!(!active.claimed_nonces.contains_key(&(event_pda_b58.clone(), 1111)));
-            assert!(active.claimed_nonces.contains_key(&(event_pda_b58.clone(), 2222)));
+            assert!(!active.claimed_nonces.contains_key(&(event_pda_b58.clone(), 2222)));
+            assert!(active.claimed_nonces.contains_key(&(event_pda_b58.clone(), 3333)));
             let claimed = active
                 .claimed_nonces
                 .get(&(event_pda_b58.clone(), nonce))
                 .expect("nonce should be claimed by Wallet A");
             assert_eq!(claimed.attendee, wallet_a_b58);
-            assert!(!claimed.burned);
+            assert_eq!(claimed.qr_timestamp, now);
+            assert_eq!(claimed.status, NonceStatus::Claimed);
         }
 
         // Wallet B calling prepare_attendance with the same nonce must get 409 Conflict.
@@ -1794,21 +2455,24 @@ mod tests {
         .expect("Wallet B prepare must fail with 409 Conflict");
         assert_eq!(err_b_prep.0, StatusCode::CONFLICT);
 
-        // Wallet B calling submit_attendance with a valid tx for the claimed nonce must get 409 Conflict.
+        // Wallet B calling submit_attendance with a signed tx for the claimed nonce must get 409 Conflict.
         let (att_pda_b, _) = derive_attendance_pda(&state.program_id, &event_pda, &wallet_b);
-        let tx_b = build_unsigned_attendance_tx(
-            &state.program_id,
-            &event_pda,
-            &att_pda_b,
-            &wallet_b,
-            &state.device_pubkey,
-            &sig_bytes,
-            msg.as_bytes(),
-            now,
-            nonce,
-            &[3u8; 32],
-        )
-        .unwrap();
+        let tx_b = sign_single_signer_legacy_tx(
+            &build_unsigned_attendance_tx(
+                &state.program_id,
+                &event_pda,
+                &att_pda_b,
+                &wallet_b,
+                &state.device_pubkey,
+                &sig_bytes,
+                msg.as_bytes(),
+                now,
+                nonce,
+                &[3u8; 32],
+            )
+            .unwrap(),
+            &wallet_b_sk,
+        );
         let err_b_sub = submit_attendance(
             State(state.clone()),
             Json(SubmitRequest {
@@ -1827,8 +2491,9 @@ mod tests {
                 (event_pda_b58.clone(), nonce),
                 ClaimedNonce {
                     attendee: wallet_a_b58.clone(),
+                    qr_timestamp: now,
                     claimed_at: now,
-                    burned: true,
+                    status: NonceStatus::Burned,
                 },
             );
         }
@@ -1865,19 +2530,22 @@ mod tests {
         assert_eq!(err_b_burned_prep.0, StatusCode::CONFLICT);
 
         let (att_pda_a, _) = derive_attendance_pda(&state.program_id, &event_pda, &wallet_a);
-        let tx_a = build_unsigned_attendance_tx(
-            &state.program_id,
-            &event_pda,
-            &att_pda_a,
-            &wallet_a,
-            &state.device_pubkey,
-            &sig_bytes,
-            msg.as_bytes(),
-            now,
-            nonce,
-            &[3u8; 32],
-        )
-        .unwrap();
+        let tx_a = sign_single_signer_legacy_tx(
+            &build_unsigned_attendance_tx(
+                &state.program_id,
+                &event_pda,
+                &att_pda_a,
+                &wallet_a,
+                &state.device_pubkey,
+                &sig_bytes,
+                msg.as_bytes(),
+                now,
+                nonce,
+                &[3u8; 32],
+            )
+            .unwrap(),
+            &wallet_a_sk,
+        );
         let err_a_burned_sub = submit_attendance(
             State(state.clone()),
             Json(SubmitRequest {
@@ -1899,6 +2567,238 @@ mod tests {
         .err()
         .expect("burned nonce submit for Wallet B must fail with 409");
         assert_eq!(err_b_burned_sub.0, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn test_submit_requires_claim_handles_submitting_state_and_rolls_back_on_send_err() {
+        let device_sk = SigningKey::from_bytes(&[5u8; 32]);
+        let state = test_state(&device_sk, [33u8; 32]);
+        let wallet_sk = SigningKey::from_bytes(&[51u8; 32]);
+        let wallet_pk = wallet_sk.verifying_key().to_bytes();
+        let wallet_b58 = encode_pubkey(&wallet_pk);
+        let event_pda = state.active.read().await.current.as_ref().unwrap().event_pda;
+        let event_pda_b58 = encode_pubkey(&event_pda);
+
+        let now = now_unix();
+        let nonce = 8888u64;
+        let msg = build_attendance_message("d3p26", now, nonce);
+        let sig_bytes = device_sk.sign(msg.as_bytes()).to_bytes();
+        let (att_pda, _) = derive_attendance_pda(&state.program_id, &event_pda, &wallet_pk);
+
+        let signed_tx = sign_single_signer_legacy_tx(
+            &build_unsigned_attendance_tx(
+                &state.program_id,
+                &event_pda,
+                &att_pda,
+                &wallet_pk,
+                &state.device_pubkey,
+                &sig_bytes,
+                msg.as_bytes(),
+                now,
+                nonce,
+                &[4u8; 32],
+            )
+            .unwrap(),
+            &wallet_sk,
+        );
+        let tx_b64 = B64_STD.encode(&signed_tx);
+
+        // 1. Direct /api/submit without prior /api/prepare claim MUST be rejected
+        let err_unclaimed = submit_attendance(
+            State(state.clone()),
+            Json(SubmitRequest {
+                signed_tx_b64: tx_b64.clone(),
+            }),
+        )
+        .await
+        .err()
+        .expect("unclaimed nonce must be rejected on /api/submit");
+        assert_eq!(err_unclaimed.0, StatusCode::BAD_REQUEST);
+
+        // 2. Claimed with mismatched qr_timestamp MUST get 409 Conflict
+        {
+            let mut active = state.active.write().await;
+            active.claimed_nonces.insert(
+                (event_pda_b58.clone(), nonce),
+                ClaimedNonce {
+                    attendee: wallet_b58.clone(),
+                    qr_timestamp: now - 1,
+                    claimed_at: now,
+                    status: NonceStatus::Claimed,
+                },
+            );
+        }
+        let err_ts_mismatch = submit_attendance(
+            State(state.clone()),
+            Json(SubmitRequest {
+                signed_tx_b64: tx_b64.clone(),
+            }),
+        )
+        .await
+        .err()
+        .expect("qr_timestamp mismatch must return 409");
+        assert_eq!(err_ts_mismatch.0, StatusCode::CONFLICT);
+
+        // 3. While status == Submitting, both prepare and submit MUST get 409 Conflict
+        {
+            let mut active = state.active.write().await;
+            active.claimed_nonces.insert(
+                (event_pda_b58.clone(), nonce),
+                ClaimedNonce {
+                    attendee: wallet_b58.clone(),
+                    qr_timestamp: now,
+                    claimed_at: now,
+                    status: NonceStatus::Submitting,
+                },
+            );
+        }
+        let err_submitting = submit_attendance(
+            State(state.clone()),
+            Json(SubmitRequest {
+                signed_tx_b64: tx_b64.clone(),
+            }),
+        )
+        .await
+        .err()
+        .expect("concurrent Submitting nonce must return 409");
+        assert_eq!(err_submitting.0, StatusCode::CONFLICT);
+
+        let err_prep_submitting = prepare_attendance(
+            State(state.clone()),
+            Json(PrepareRequest {
+                e: "d3p26".into(),
+                t: now,
+                n: nonce,
+                s: B64_URL.encode(sig_bytes),
+                attendee: wallet_b58.clone(),
+            }),
+        )
+        .await
+        .err()
+        .expect("prepare on Submitting nonce must return 409");
+        assert_eq!(err_prep_submitting.0, StatusCode::CONFLICT);
+
+        // 4. Claimed -> Submitting -> send_signed_transaction fails against dummy RPC -> rolled back to Claimed
+        {
+            let mut active = state.active.write().await;
+            active.claimed_nonces.insert(
+                (event_pda_b58.clone(), nonce),
+                ClaimedNonce {
+                    attendee: wallet_b58.clone(),
+                    qr_timestamp: now,
+                    claimed_at: now,
+                    status: NonceStatus::Claimed,
+                },
+            );
+        }
+        let err_rpc = submit_attendance(
+            State(state.clone()),
+            Json(SubmitRequest {
+                signed_tx_b64: tx_b64,
+            }),
+        )
+        .await
+        .err()
+        .expect("dummy RPC send must fail");
+        assert_eq!(err_rpc.0, StatusCode::BAD_REQUEST);
+
+        let active = state.active.read().await;
+        let entry = active
+            .claimed_nonces
+            .get(&(event_pda_b58, nonce))
+            .expect("entry must still exist after rollback");
+        assert_eq!(entry.status, NonceStatus::Claimed);
+    }
+
+    #[tokio::test]
+    async fn test_admin_signature_replay_protection_on_activate_and_stop() {
+        let device_sk = SigningKey::from_bytes(&[5u8; 32]);
+        let admin_sk = SigningKey::from_bytes(&[7u8; 32]);
+        let admin_b58 = encode_pubkey(&admin_sk.verifying_key().to_bytes());
+        let state = test_state(&device_sk, admin_sk.verifying_key().to_bytes());
+        let event_pda_b58 =
+            encode_pubkey(&state.active.read().await.current.as_ref().unwrap().event_pda);
+
+        let now = now_unix();
+
+        // Seed an expired admin sig (>130s old) to verify pruning.
+        let expired_sig = [0xAAu8; 64];
+        state
+            .active
+            .write()
+            .await
+            .used_admin_sigs
+            .insert(expired_sig, now - ADMIN_SIG_RETENTION_SECS - 10);
+
+        // 1. activate_event: first call verifies & records sig (then fails on dummy RPC with 502)
+        let act_challenge = format!("attend-sol:activate:{event_pda_b58}:{now}");
+        let act_sig_b64 = B64_STD.encode(admin_sk.sign(act_challenge.as_bytes()).to_bytes());
+        let first_act = activate_event(
+            State(state.clone()),
+            Json(ActivateEventRequest {
+                event_pda: event_pda_b58.clone(),
+                organizer: admin_b58.clone(),
+                timestamp: now,
+                signature_b64: act_sig_b64.clone(),
+            }),
+        )
+        .await
+        .err()
+        .expect("dummy RPC should fail after recording admin sig");
+        assert_eq!(first_act.0, StatusCode::BAD_GATEWAY);
+
+        // Expired sig must have been pruned
+        assert!(
+            !state
+                .active
+                .read()
+                .await
+                .used_admin_sigs
+                .contains_key(&expired_sig)
+        );
+
+        // Replaying exact same activate signature MUST return 409 Conflict
+        let replay_act = activate_event(
+            State(state.clone()),
+            Json(ActivateEventRequest {
+                event_pda: event_pda_b58,
+                organizer: admin_b58.clone(),
+                timestamp: now,
+                signature_b64: act_sig_b64,
+            }),
+        )
+        .await
+        .err()
+        .expect("replayed activate signature must return 409 Conflict");
+        assert_eq!(replay_act.0, StatusCode::CONFLICT);
+
+        // 2. stop_event: first call succeeds, replay MUST return 409 Conflict
+        let stop_challenge = format!("attend-sol:stop:{now}");
+        let stop_sig_b64 = B64_STD.encode(admin_sk.sign(stop_challenge.as_bytes()).to_bytes());
+        let ok_stop = stop_event(
+            State(state.clone()),
+            Json(StopEventRequest {
+                organizer: admin_b58.clone(),
+                timestamp: now,
+                signature_b64: stop_sig_b64.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(ok_stop.0.ok);
+
+        let replay_stop = stop_event(
+            State(state),
+            Json(StopEventRequest {
+                organizer: admin_b58,
+                timestamp: now,
+                signature_b64: stop_sig_b64,
+            }),
+        )
+        .await
+        .err()
+        .expect("replayed stop signature must return 409 Conflict");
+        assert_eq!(replay_stop.0, StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -2025,6 +2925,7 @@ mod tests {
             device_pubkey: device_sk.verifying_key().to_bytes(),
             admin_pubkeys: vec![organizer_pubkey, admin_sk.verifying_key().to_bytes()],
             cluster: "devnet".to_string(),
+            public_base_url: None,
             active_event_path: path.clone(),
             active: RwLock::new(ActiveEventState {
                 current: Some(ActiveEvent {
@@ -2037,6 +2938,9 @@ mod tests {
                 }),
                 tx_sigs: HashMap::new(),
                 claimed_nonces: HashMap::new(),
+                used_admin_sigs: HashMap::new(),
+                latest_qr: None,
+                admin_sessions: HashMap::new(),
                 rotate_seq: 0,
             }),
         });
@@ -2222,5 +3126,218 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn test_esp_report_qr_validates_device_signature_and_never_leaks_publicly() {
+        let device_sk = SigningKey::from_bytes(&[5u8; 32]);
+        let wrong_sk = SigningKey::from_bytes(&[9u8; 32]);
+        let admin_pk = [33u8; 32];
+        let state = test_state(&device_sk, admin_pk);
+        let now = now_unix();
+
+        // 1. Rejects wrong hardware signature
+        let bad_msg = build_attendance_message("d3p26", now, 123456);
+        let bad_sig = B64_URL.encode(wrong_sk.sign(bad_msg.as_bytes()).to_bytes());
+        let err_sig = esp_report_qr(
+            State(state.clone()),
+            Json(EspQrReportRequest {
+                e: "d3p26".into(),
+                t: now,
+                n: 123456,
+                s: bad_sig,
+            }),
+        )
+        .await
+        .expect_err("forged device signature must fail");
+        assert_eq!(err_sig.0, StatusCode::UNAUTHORIZED);
+
+        // 2. Rejects event mismatch
+        let mismatch_msg = build_attendance_message("other", now, 123456);
+        let mismatch_sig = B64_URL.encode(device_sk.sign(mismatch_msg.as_bytes()).to_bytes());
+        let err_ev = esp_report_qr(
+            State(state.clone()),
+            Json(EspQrReportRequest {
+                e: "other".into(),
+                t: now,
+                n: 123456,
+                s: mismatch_sig,
+            }),
+        )
+        .await
+        .expect_err("event mismatch must fail");
+        assert_eq!(err_ev.0, StatusCode::BAD_REQUEST);
+
+        // 3. Rejects expired QR (>15s)
+        let old_ts = now - MAX_QR_CLAIM_AGE_SECS - 5;
+        let old_msg = build_attendance_message("d3p26", old_ts, 123456);
+        let old_sig = B64_URL.encode(device_sk.sign(old_msg.as_bytes()).to_bytes());
+        let err_old = esp_report_qr(
+            State(state.clone()),
+            Json(EspQrReportRequest {
+                e: "d3p26".into(),
+                t: old_ts,
+                n: 123456,
+                s: old_sig,
+            }),
+        )
+        .await
+        .expect_err("expired QR report must fail");
+        assert_eq!(err_old.0, StatusCode::BAD_REQUEST);
+
+        // 4. Accepts valid hardware-signed QR
+        let good_msg = build_attendance_message("d3p26", now, 777777);
+        let good_sig = B64_URL.encode(device_sk.sign(good_msg.as_bytes()).to_bytes());
+        let Json(ok) = esp_report_qr(
+            State(state.clone()),
+            Json(EspQrReportRequest {
+                e: "d3p26".into(),
+                t: now,
+                n: 777777,
+                s: good_sig.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok["ok"], true);
+
+        let stored = state.active.read().await.latest_qr.clone().unwrap();
+        assert_eq!(stored.event_id, "d3p26");
+        assert_eq!(stored.nonce, 777777);
+        assert_eq!(stored.signature_b64url, good_sig);
+
+        // 5. Public /api/esp-poll & /api/health never leak QR signature or nonce
+        let Json(poll) = esp_poll(State(state.clone())).await;
+        let poll_json = serde_json::to_string(&poll).unwrap();
+        assert!(!poll_json.contains(&good_sig));
+        assert!(!poll_json.contains("777777"));
+    }
+
+    #[tokio::test]
+    async fn test_admin_auth_and_admin_qr_access_control() {
+        let device_sk = SigningKey::from_bytes(&[5u8; 32]);
+        let admin_sk = SigningKey::from_bytes(&[7u8; 32]);
+        let non_admin_sk = SigningKey::from_bytes(&[8u8; 32]);
+        let state = test_state(&device_sk, admin_sk.verifying_key().to_bytes());
+
+        let admin_b58 = encode_pubkey(&admin_sk.verifying_key().to_bytes());
+        let non_admin_b58 = encode_pubkey(&non_admin_sk.verifying_key().to_bytes());
+        let now = now_unix();
+
+        // 1. Unauthenticated /api/admin/qr MUST fail with 401
+        let unauth = admin_qr(State(state.clone()), HeaderMap::new())
+            .await
+            .expect_err("missing bearer token must fail");
+        assert_eq!(unauth.0, StatusCode::UNAUTHORIZED);
+
+        // 2. Non-admin /api/admin/auth MUST fail with 403
+        let non_admin_challenge = format!("attend-sol:admin-auth:{non_admin_b58}:{now}");
+        let err_non_admin = admin_auth(
+            State(state.clone()),
+            Json(AdminAuthRequest {
+                organizer: non_admin_b58,
+                timestamp: now,
+                signature_b64: B64_STD.encode(non_admin_sk.sign(non_admin_challenge.as_bytes()).to_bytes()),
+            }),
+        )
+        .await
+        .expect_err("non-admin sign-in must fail");
+        assert_eq!(err_non_admin.0, StatusCode::FORBIDDEN);
+
+        // 3. Wrong signature for admin MUST fail with 401
+        let admin_challenge = format!("attend-sol:admin-auth:{admin_b58}:{now}");
+        let err_bad_sig = admin_auth(
+            State(state.clone()),
+            Json(AdminAuthRequest {
+                organizer: admin_b58.clone(),
+                timestamp: now,
+                signature_b64: B64_STD.encode(non_admin_sk.sign(admin_challenge.as_bytes()).to_bytes()),
+            }),
+        )
+        .await
+        .expect_err("bad signature must fail");
+        assert_eq!(err_bad_sig.0, StatusCode::UNAUTHORIZED);
+
+        // 4. Valid admin sign-in issues token; replaying same signature returns 409
+        let admin_sig = B64_STD.encode(admin_sk.sign(admin_challenge.as_bytes()).to_bytes());
+        let (auth_headers, Json(auth_resp)) = admin_auth(
+            State(state.clone()),
+            Json(AdminAuthRequest {
+                organizer: admin_b58.clone(),
+                timestamp: now,
+                signature_b64: admin_sig.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(auth_resp.ok);
+        assert!(!auth_resp.token.is_empty());
+        assert_eq!(auth_headers[0].1, "no-store, no-cache, must-revalidate");
+
+        let replay = admin_auth(
+            State(state.clone()),
+            Json(AdminAuthRequest {
+                organizer: admin_b58,
+                timestamp: now,
+                signature_b64: admin_sig,
+            }),
+        )
+        .await
+        .expect_err("replayed admin-auth signature must return 409");
+        assert_eq!(replay.0, StatusCode::CONFLICT);
+
+        // 5. Authenticated admin gets available=false before device pushes QR
+        let mut bearer_headers = HeaderMap::new();
+        bearer_headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", auth_resp.token).parse().unwrap(),
+        );
+        bearer_headers.insert(header::HOST, "demo.trycloudflare.com".parse().unwrap());
+        bearer_headers.insert("x-forwarded-proto", "https".parse().unwrap());
+
+        let (qr_headers, Json(empty_qr)) = admin_qr(State(state.clone()), bearer_headers.clone())
+            .await
+            .unwrap();
+        assert_eq!(qr_headers[0].1, "no-store, no-cache, must-revalidate");
+        assert!(empty_qr.active);
+        assert!(!empty_qr.available);
+        assert!(empty_qr.qr_svg.is_none());
+
+        // 6. After ESP32 reports QR, authenticated admin receives SVG & tunnel URL
+        let nonce = 9876543210u64;
+        let qr_msg = build_attendance_message("d3p26", now, nonce);
+        let qr_sig = B64_URL.encode(device_sk.sign(qr_msg.as_bytes()).to_bytes());
+        let _ = esp_report_qr(
+            State(state.clone()),
+            Json(EspQrReportRequest {
+                e: "d3p26".into(),
+                t: now,
+                n: nonce,
+                s: qr_sig.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let (_, Json(live_qr)) = admin_qr(State(state.clone()), bearer_headers.clone())
+            .await
+            .unwrap();
+        assert!(live_qr.active);
+        assert!(live_qr.available);
+        assert_eq!(live_qr.nonce.as_deref(), Some("9876543210"));
+        let expected_url = format!(
+            "https://demo.trycloudflare.com/a?e=d3p26&t={now}&n=9876543210&s={qr_sig}"
+        );
+        assert_eq!(live_qr.qr_url.as_deref(), Some(expected_url.as_str()));
+        let svg = live_qr.qr_svg.unwrap();
+        assert!(svg.starts_with("<svg ") && svg.contains("<path d=\"M"));
+
+        // 7. Logout revokes token immediately
+        let Json(logout_resp) = admin_logout(State(state.clone()), bearer_headers.clone()).await;
+        assert_eq!(logout_resp["ok"], true);
+        let after_logout = admin_qr(State(state), bearer_headers)
+            .await
+            .expect_err("revoked token must fail with 401");
+        assert_eq!(after_logout.0, StatusCode::UNAUTHORIZED);
     }
 }

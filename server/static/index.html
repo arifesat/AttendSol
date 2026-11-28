@@ -4,8 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AttendSol — Solana Hardware Proof of Attendance Console</title>
-  <script src="https://unpkg.com/@solana/web3.js@1.98.0/lib/index.iife.min.js"
-          onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@solana/web3.js@1.98.0/lib/index.iife.min.js';document.head.appendChild(s);"></script>
+  <script src="/static/solana-web3.iife.min.js"></script>
   <style>
     :root {
       --bg: #070a11;
@@ -1365,30 +1364,6 @@
       word-break: break-all;
     }
 
-    .pin-chip {
-      display: inline-block;
-      padding: 0.16rem 0.48rem;
-      border-radius: 6px;
-      font-family: var(--mono);
-      font-size: 0.76rem;
-      font-weight: 700;
-      background: rgba(153, 69, 255, 0.14);
-      border: 1px solid rgba(153, 69, 255, 0.32);
-      color: #d7beff;
-    }
-
-    .gpio-chip {
-      display: inline-block;
-      padding: 0.16rem 0.48rem;
-      border-radius: 6px;
-      font-family: var(--mono);
-      font-size: 0.76rem;
-      font-weight: 700;
-      background: rgba(20, 241, 149, 0.12);
-      border: 1px solid rgba(20, 241, 149, 0.32);
-      color: var(--accent);
-    }
-
     /* View 4: Proof Verifier */
     .verify-form {
       display: flex;
@@ -1646,6 +1621,47 @@
       .hero-live-title { font-size: 1.45rem; }
       .page-subtitle { display: none; }
     }
+
+    /* Visitor / Judge Presentation Mode: hide organizer-only controls by default */
+    body:not(.is-admin) .admin-only { display: none !important; }
+    body:not(.is-admin) #allEventsCard { margin-top: 0; }
+
+    /* Admin Authenticated QR Mirror: strictly hidden until wallet signs admin-auth challenge */
+    body:not(.is-admin-authed) .admin-authed-only { display: none !important; }
+    body.is-admin-authed .admin-unauthed-only { display: none !important; }
+
+    .admin-qr-card {
+      margin-bottom: 1.25rem;
+      border-color: rgba(20, 241, 149, 0.34);
+      background: linear-gradient(135deg, rgba(20, 241, 149, 0.06), var(--card) 55%, rgba(153, 69, 255, 0.06));
+    }
+
+    .admin-qr-grid {
+      display: grid;
+      grid-template-columns: 288px 1fr;
+      gap: 1.25rem;
+      align-items: center;
+    }
+
+    .admin-qr-gate-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.9rem;
+      flex-wrap: wrap;
+      margin-bottom: 1.25rem;
+      padding: 0.9rem 1.1rem;
+      border-radius: var(--radius);
+      background: rgba(16, 23, 38, 0.9);
+      border: 1px dashed rgba(20, 241, 149, 0.34);
+    }
+
+    @media (max-width: 720px) {
+      .admin-qr-grid {
+        grid-template-columns: 1fr;
+        justify-items: center;
+      }
+    }
   </style>
 </head>
 <body>
@@ -1769,6 +1785,12 @@
               <span id="headerWalletLabel">Connect Wallet</span>
               <span id="headerAdminBadge" class="wallet-admin-tag" style="display:none;">Admin &check;</span>
             </button>
+            <button id="btnAdminSignIn" type="button" class="btn-accent-outline btn-sm admin-only admin-unauthed-only" title="Sign cryptographic challenge to unlock Admin Live QR Mirror">
+              Unlock Admin QR
+            </button>
+            <button id="btnAdminSignOut" type="button" class="btn-secondary btn-sm admin-authed-only" title="Lock &amp; hide Admin QR Mirror">
+              Lock QR
+            </button>
             <button id="btnHeaderSwitchWallet" type="button" class="btn-icon-only" style="display:none;" title="Switch / Reconnect Wallet" aria-label="Switch or reconnect wallet">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="23 4 23 10 17 10"/>
@@ -1800,7 +1822,7 @@
                 <a id="heroExplorerLink" href="#" target="_blank" rel="noopener" class="btn-link btn-secondary">
                   <span>View on Explorer &nearr;</span>
                 </a>
-                <button id="btnEndEvent" type="button" class="btn-danger">
+                <button id="btnEndEvent" type="button" class="btn-danger admin-only">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="5" y="5" width="14" height="14" rx="2"/>
                   </svg>
@@ -1834,6 +1856,81 @@
                 <div class="kpi-sub">On-chain Anchor EventAccount</div>
               </div>
             </div>
+
+            <!-- Admin-Only QR Unlock Prompt (shown only to connected ADMIN_PUBKEYS wallets before signing in) -->
+            <div id="liveAdminQrGate" class="admin-qr-gate-bar admin-only admin-unauthed-only">
+              <div>
+                <div class="card-title" style="font-size:0.92rem;">Admin Live QR Mirror Locked</div>
+                <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">
+                  Sign a one-time wallet challenge to mirror the live rotating ESP32-S3 QR code here (hidden from public visitors).
+                </div>
+              </div>
+              <button id="btnLiveUnlockQr" type="button" class="btn-accent-outline btn-sm">Sign In to View QR</button>
+            </div>
+
+            <!-- Authenticated Admin Live QR Mirror Card -->
+            <div id="liveAdminQrCard" class="card admin-qr-card admin-authed-only">
+              <div class="card-header">
+                <div>
+                  <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+                    <div class="card-title">Admin Live QR Mirror</div>
+                    <span class="badge badge-live" id="liveAdminQrStatusBadge">Authenticated</span>
+                  </div>
+                  <div class="card-eyebrow" style="margin-top:3px;">Visible only to your signed-in admin wallet &middot; Zero public exposure</div>
+                </div>
+                <div class="toolbar-actions">
+                  <button id="btnLiveQrToggle" type="button" class="btn-secondary btn-sm">Hide QR</button>
+                  <button id="btnLiveQrLock" type="button" class="btn-secondary btn-sm">Lock &amp; Sign Out</button>
+                </div>
+              </div>
+
+              <div id="liveAdminQrBody" class="admin-qr-grid">
+                <div class="st7789-bezel">
+                  <span class="bezel-screw tl" aria-hidden="true"></span>
+                  <span class="bezel-screw tr" aria-hidden="true"></span>
+                  <span class="bezel-screw bl" aria-hidden="true"></span>
+                  <span class="bezel-screw br" aria-hidden="true"></span>
+                  <div class="st7789-screen">
+                    <div class="screen-active-wrap">
+                      <div class="screen-qr-zone" id="liveAdminQrZone">
+                        <div style="color:#4b5563;font-family:var(--mono);font-size:0.75rem;text-align:center;padding:12px;">
+                          Waiting for ESP32-S3 QR sync...
+                        </div>
+                      </div>
+                      <div class="screen-bottom-bar">
+                        <div class="screen-bar-top">
+                          <span id="liveAdminQrBarMain">&mdash;</span>
+                          <span class="screen-bar-live" id="liveAdminQrRotate">--s</span>
+                        </div>
+                        <div class="screen-bar-ok" id="liveAdminQrBarOk">Scan QR to check in</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="bezel-silk">
+                    <span>ST7789 240x240</span>
+                    <span>ADMIN MIRROR</span>
+                  </div>
+                </div>
+
+                <div class="specs-list" style="width:100%;">
+                  <div class="spec-item">
+                    <div class="spec-label">Current Nonce</div>
+                    <div class="spec-value" id="liveAdminQrNonce">&mdash;</div>
+                  </div>
+                  <div class="spec-item">
+                    <div class="spec-label">Scan Claim Window</div>
+                    <div class="spec-value" id="liveAdminQrExpiry" style="color:var(--accent);">&mdash;</div>
+                  </div>
+                  <div class="spec-item full">
+                    <div class="spec-label">Check-In Link</div>
+                    <div class="wallet-cell" style="margin-top:4px;flex-wrap:wrap;">
+                      <a id="liveAdminQrLink" href="#" target="_blank" rel="noopener" class="inline-mono" style="word-break:break-all;display:none;">Open Check-In Page &nearr;</a>
+                      <span id="liveAdminQrWaitingMsg" style="font-size:0.8rem;color:var(--muted);">Waiting for ESP32-S3 terminal to report the active QR frame...</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Standby State -->
@@ -1846,9 +1943,9 @@
                 </svg>
               </div>
               <h2>No Active Session &mdash; ESP32-S3 on Standby HUD</h2>
-              <p>The physical ST7789 terminal is currently displaying the Solana Standby HUD. Launch a new on-chain session or reactivate an open event to begin recording attendance.</p>
+              <p id="liveStandbyDesc">The physical ST7789 terminal is currently displaying the Solana Standby HUD, waiting for the organizer to start a session.</p>
               <div class="hero-standby-actions">
-                <button id="btnStartNewEvent" type="button" class="btn-primary">+ Start New Event</button>
+                <button id="btnStartNewEvent" type="button" class="btn-primary admin-only">+ Start New Event</button>
                 <button id="btnBrowsePastEvents" type="button" class="btn-secondary">Browse Past Events</button>
               </div>
             </div>
@@ -1865,8 +1962,8 @@
                 <div class="card-eyebrow" style="margin-top:3px;" id="liveFeedMeta">Auto-refreshes every 3s without disrupting selections</div>
               </div>
               <div class="toolbar-actions">
-                <button id="btnLiveCopyAll" type="button" class="btn-secondary btn-sm" disabled>Copy All Wallets</button>
-                <button id="btnLiveExportCsv" type="button" class="btn-accent-outline btn-sm" disabled>Export CSV</button>
+                <button id="btnLiveCopyAll" type="button" class="btn-secondary btn-sm admin-only" disabled>Copy All Wallets</button>
+                <button id="btnLiveExportCsv" type="button" class="btn-accent-outline btn-sm admin-only" disabled>Export CSV</button>
               </div>
             </div>
 
@@ -1890,7 +1987,7 @@
         <!-- VIEW 2: EVENTS & HISTORY (#events) -->
         <section id="view-events" class="view-panel" aria-label="Events and History">
           <!-- Create New Event Studio Card -->
-          <div class="card">
+          <div id="createEventStudioCard" class="card admin-only">
             <div class="card-header">
               <div>
                 <div class="card-title">Create New Event Studio</div>
@@ -1960,8 +2057,8 @@
                 <div class="card-eyebrow" style="margin-top:4px;" id="inspectorSub">Historical on-chain snapshot</div>
               </div>
               <div class="toolbar-actions">
-                <button id="btnInspectorCopyAll" type="button" class="btn-secondary btn-sm" disabled>Copy All Wallets</button>
-                <button id="btnInspectorExportCsv" type="button" class="btn-accent-outline btn-sm" disabled>Export CSV</button>
+                <button id="btnInspectorCopyAll" type="button" class="btn-secondary btn-sm admin-only" disabled>Copy All Wallets</button>
+                <button id="btnInspectorExportCsv" type="button" class="btn-accent-outline btn-sm admin-only" disabled>Export CSV</button>
                 <button id="btnCloseInspector" type="button" class="btn-secondary btn-sm">Close</button>
               </div>
             </div>
@@ -1996,9 +2093,10 @@
                 <span class="badge badge-standby" id="hwTelemetryPill">Standby</span>
               </div>
 
-              <!-- Active State (NO QR displayed on web) -->
+              <!-- Active State (NO QR displayed to public; Admin Mirror unlocked only when signed in) -->
               <div id="mirrorActiveState" style="display:none;flex-direction:column;gap:0.9rem;">
-                <div style="background:var(--card-inner);border:1px solid rgba(20,241,149,0.28);border-radius:14px;padding:1.25rem;text-align:center;">
+                <!-- Public / Unauthenticated view -->
+                <div class="admin-unauthed-only" style="background:var(--card-inner);border:1px solid rgba(20,241,149,0.28);border-radius:14px;padding:1.25rem;text-align:center;">
                   <div style="width:54px;height:54px;margin:0 auto 0.75rem;border-radius:14px;background:rgba(20,241,149,0.12);border:1px solid rgba(20,241,149,0.32);display:grid;place-items:center;color:var(--accent);">
                     <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <rect x="3" y="11" width="18" height="11" rx="2"/>
@@ -2006,10 +2104,42 @@
                     </svg>
                   </div>
                   <div class="badge badge-live" style="margin-bottom:0.55rem;">QR Active On Physical Screen Only</div>
-                  <div style="font-size:1rem;font-weight:700;color:var(--text);">Web Mirroring Intentionally Disabled</div>
+                  <div style="font-size:1rem;font-weight:700;color:var(--text);">Public Web Mirroring Disabled</div>
                   <div style="margin-top:0.4rem;font-size:0.8rem;color:var(--muted);line-height:1.5;">
-                    Only attendees physically present at the ESP32-S3 ST7789 terminal can view and scan the rotating Ed25519 QR code.
+                    Only attendees physically present at the ESP32-S3 ST7789 terminal — or an authenticated admin wallet — can view the rotating Ed25519 QR code.
                   </div>
+                  <button id="btnHwUnlockQr" type="button" class="btn-accent-outline btn-sm admin-only" style="margin-top:0.9rem;">Sign In as Admin to View QR</button>
+                </div>
+
+                <!-- Authenticated Admin ST7789 Bezel Mirror -->
+                <div class="admin-authed-only" style="display:flex;flex-direction:column;align-items:center;gap:0.75rem;">
+                  <div class="st7789-bezel">
+                    <span class="bezel-screw tl" aria-hidden="true"></span>
+                    <span class="bezel-screw tr" aria-hidden="true"></span>
+                    <span class="bezel-screw bl" aria-hidden="true"></span>
+                    <span class="bezel-screw br" aria-hidden="true"></span>
+                    <div class="st7789-screen">
+                      <div class="screen-active-wrap">
+                        <div class="screen-qr-zone" id="hwAdminQrZone">
+                          <div style="color:#4b5563;font-family:var(--mono);font-size:0.75rem;text-align:center;padding:12px;">
+                            Waiting for ESP32-S3 QR sync...
+                          </div>
+                        </div>
+                        <div class="screen-bottom-bar">
+                          <div class="screen-bar-top">
+                            <span id="hwAdminQrBarMain">&mdash;</span>
+                            <span class="screen-bar-live" id="hwAdminQrRotate">--s</span>
+                          </div>
+                          <div class="screen-bar-ok" id="hwAdminQrBarOk">Scan QR to check in</div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="bezel-silk">
+                      <span>ST7789 240x240</span>
+                      <span>ADMIN MIRROR</span>
+                    </div>
+                  </div>
+                  <div style="font-size:0.76rem;color:var(--accent);">Admin QR mirror unlocked &middot; <button id="btnHwLockQr" type="button" class="btn-copy">Lock QR</button></div>
                 </div>
 
                 <div class="specs-list">
@@ -2043,8 +2173,8 @@
               </div>
 
               <div class="spec-item" style="margin-top:0.9rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
-                <span class="spec-label">Terminal UTC Reference</span>
-                <span class="spec-value" id="mirrorUtcClock" style="color:var(--accent);">00:00:00 UTC</span>
+                <span class="spec-label">Terminal Time (UTC+3)</span>
+                <span class="spec-value" id="mirrorUtcClock" style="color:var(--accent);">00:00:00 UTC+3</span>
               </div>
 
               <div style="margin-top:0.85rem;font-size:0.78rem;color:var(--muted);line-height:1.5;">
@@ -2052,103 +2182,43 @@
               </div>
             </div>
 
-            <!-- Right: Hardware Identity, Specs & Wiring -->
-            <div>
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">Hardware Identity &amp; Specifications</div>
-                    <div class="card-eyebrow" style="margin-top:3px;">Authorized physical signer bound to Solana EventAccounts</div>
-                  </div>
-                  <span class="badge badge-live" id="hwModeBadge">Standby HUD</span>
+            <!-- Right: Hardware Identity & Specifications -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Hardware Identity &amp; Specifications</div>
+                  <div class="card-eyebrow" style="margin-top:3px;">Authorized physical signer bound to Solana EventAccounts</div>
                 </div>
-
-                <div class="specs-list">
-                  <div class="spec-item full">
-                    <div class="spec-label">Authorized Ed25519 Hardware Pubkey</div>
-                    <div class="wallet-cell" style="margin-top:4px;flex-wrap:wrap;">
-                      <code class="wallet-addr" id="hwDevicePubkey" style="white-space:normal;word-break:break-all;">&mdash;</code>
-                      <button id="btnCopyHwDevice" type="button" class="btn-copy" data-copy-text="" style="display:none;" title="Copy Authorized Hardware Pubkey">Copy</button>
-                    </div>
-                  </div>
-                  <div class="spec-item">
-                    <div class="spec-label">MCU</div>
-                    <div class="spec-value">ESP32-S3</div>
-                  </div>
-                  <div class="spec-item">
-                    <div class="spec-label">Display</div>
-                    <div class="spec-value">7-pin 240x240 ST7789 IPS (SPI Mode 3)</div>
-                  </div>
-                  <div class="spec-item">
-                    <div class="spec-label">QR Rotation</div>
-                    <div class="spec-value">12s + instant burn-on-scan</div>
-                  </div>
-                  <div class="spec-item">
-                    <div class="spec-label">Scan Claim / On-Chain Window</div>
-                    <div class="spec-value">15s single-use / 45s on-chain</div>
-                  </div>
-                  <div class="spec-item full">
-                    <div class="spec-label">Transport</div>
-                    <div class="spec-value">HTTPS TLS Poll (<span style="color:var(--accent);">/api/esp-poll</span> every 3s)</div>
-                  </div>
-                </div>
+                <span class="badge badge-live" id="hwModeBadge">Standby HUD</span>
               </div>
 
-              <div class="card section-gap">
-                <div class="card-header">
-                  <div>
-                    <div class="card-title">7-Pin ST7789 Wiring Reference</div>
-                    <div class="card-eyebrow" style="margin-top:3px;">ESP32-S3 Hardware SPI Pinout</div>
+              <div class="specs-list">
+                <div class="spec-item full">
+                  <div class="spec-label">Authorized Ed25519 Hardware Pubkey</div>
+                  <div class="wallet-cell" style="margin-top:4px;flex-wrap:wrap;">
+                    <code class="wallet-addr" id="hwDevicePubkey" style="white-space:normal;word-break:break-all;">&mdash;</code>
+                    <button id="btnCopyHwDevice" type="button" class="btn-copy" data-copy-text="" style="display:none;" title="Copy Authorized Hardware Pubkey">Copy</button>
                   </div>
                 </div>
-
-                <div class="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Display Pin</th>
-                        <th>ESP32-S3 Target</th>
-                        <th>Signal Role</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td><span class="pin-chip">GND</span></td>
-                        <td><span class="gpio-chip">GND</span></td>
-                        <td style="color:var(--muted);">Common Power Ground</td>
-                      </tr>
-                      <tr>
-                        <td><span class="pin-chip">VCC</span></td>
-                        <td><span class="gpio-chip">3V3</span></td>
-                        <td style="color:var(--muted);">3.3V Regulated Power Supply</td>
-                      </tr>
-                      <tr>
-                        <td><span class="pin-chip">SCL</span></td>
-                        <td><span class="gpio-chip">GPIO12</span></td>
-                        <td style="color:var(--muted);">SPI Clock (SCLK, Mode 3)</td>
-                      </tr>
-                      <tr>
-                        <td><span class="pin-chip">SDA</span></td>
-                        <td><span class="gpio-chip">GPIO11</span></td>
-                        <td style="color:var(--muted);">SPI Data (MOSI)</td>
-                      </tr>
-                      <tr>
-                        <td><span class="pin-chip">RES</span></td>
-                        <td><span class="gpio-chip">GPIO10</span></td>
-                        <td style="color:var(--muted);">Display Hardware Reset</td>
-                      </tr>
-                      <tr>
-                        <td><span class="pin-chip">DC</span></td>
-                        <td><span class="gpio-chip">GPIO9</span></td>
-                        <td style="color:var(--muted);">Data / Command Select</td>
-                      </tr>
-                      <tr>
-                        <td><span class="pin-chip">BLK</span></td>
-                        <td><span class="gpio-chip">3V3</span></td>
-                        <td style="color:var(--muted);">IPS Backlight Illumination</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div class="spec-item">
+                  <div class="spec-label">MCU</div>
+                  <div class="spec-value">ESP32-S3</div>
+                </div>
+                <div class="spec-item">
+                  <div class="spec-label">Display</div>
+                  <div class="spec-value">240x240 ST7789 IPS</div>
+                </div>
+                <div class="spec-item">
+                  <div class="spec-label">QR Rotation</div>
+                  <div class="spec-value">12s + instant burn-on-scan</div>
+                </div>
+                <div class="spec-item">
+                  <div class="spec-label">Scan Claim / On-Chain Window</div>
+                  <div class="spec-value">15s single-use / 45s on-chain</div>
+                </div>
+                <div class="spec-item full">
+                  <div class="spec-label">Transport</div>
+                  <div class="spec-value">HTTPS TLS Poll (<span style="color:var(--accent);">/api/esp-poll</span> every 3s)</div>
                 </div>
               </div>
             </div>
@@ -2246,11 +2316,11 @@
       },
       events: {
         title: 'Events & History',
-        subtitle: 'Launch new on-chain sessions, manage active status, and export records'
+        subtitle: 'On-chain attendance sessions and verified history on Solana'
       },
       hardware: {
         title: 'Hardware Terminal',
-        subtitle: 'ESP32-S3 physical signer telemetry, on-site QR security, and SPI wiring'
+        subtitle: 'ESP32-S3 physical signer telemetry and air-gapped on-site QR security'
       },
       verify: {
         title: 'Proof Verifier',
@@ -2265,6 +2335,14 @@
     let devicePubkey = '';
     let adminPubkeys = [];
     let connectedWallet = null; // { name, provider, pubkey }
+    let lastWalletPubkey = null;
+    let adminSessionToken = null;
+    let adminSessionPubkey = null;
+    let isSigningInAdmin = false;
+    let liveQrHidden = false;
+    let latestAdminQr = null;
+    let lastRenderedAdminQrSvg = null;
+    let adminQrPollTimer = null;
 
     let latestActive = false;
     let latestActiveCount = 0;
@@ -2344,23 +2422,32 @@
       }
     }
 
+    const DISPLAY_TZ_OFFSET_SECS = 3 * 3600;
+
     function formatDateTime(unixSecs) {
       const n = Number(unixSecs);
       if (!Number.isFinite(n) || n <= 0) return '—';
-      return new Date(n * 1000).toLocaleString();
+      return new Date((n + DISPLAY_TZ_OFFSET_SECS) * 1000)
+        .toISOString()
+        .replace('T', ' ')
+        .replace(/\.\d{3}Z$/, ' UTC+3');
     }
 
     function formatUtcIso(unixSecs) {
       const n = Number(unixSecs);
       if (!Number.isFinite(n) || n <= 0) return '';
-      return new Date(n * 1000).toISOString();
+      return new Date((n + DISPLAY_TZ_OFFSET_SECS) * 1000)
+        .toISOString()
+        .replace(/\.\d{3}Z$/, '+03:00');
     }
 
     function formatUtcReadable(unixSecs) {
       const n = Number(unixSecs);
       if (!Number.isFinite(n) || n <= 0) return '—';
-      const d = new Date(n * 1000);
-      return d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+      return new Date((n + DISPLAY_TZ_OFFSET_SECS) * 1000)
+        .toISOString()
+        .replace('T', ' ')
+        .replace(/\.\d{3}Z$/, ' UTC+3');
     }
 
     // Toast Notification System
@@ -2469,7 +2556,7 @@
         return;
       }
 
-      const headers = ['wallet', 'checked_in_at_utc', 'nonce', 'attendance_pda', 'explorer_url'];
+      const headers = ['wallet', 'checked_in_at', 'nonce', 'attendance_pda', 'explorer_url'];
       const lines = [headers.join(',')];
       for (const item of safeList) {
         lines.push([
@@ -2535,6 +2622,255 @@
       }
     }
 
+    function isAdminConnected() {
+      return Boolean(connectedWallet && adminPubkeys.includes(connectedWallet.pubkey));
+    }
+
+    function isAdminAuthenticated() {
+      return Boolean(
+        isAdminConnected() &&
+        adminSessionToken &&
+        adminSessionPubkey &&
+        connectedWallet &&
+        adminSessionPubkey === connectedWallet.pubkey
+      );
+    }
+
+    function syncAdminAuthBodyClass() {
+      document.body.classList.toggle('is-admin-authed', isAdminAuthenticated());
+    }
+
+    function stopAdminQrPolling() {
+      if (adminQrPollTimer) {
+        clearInterval(adminQrPollTimer);
+        adminQrPollTimer = null;
+      }
+    }
+
+    function startAdminQrPolling() {
+      stopAdminQrPolling();
+      if (!isAdminAuthenticated()) return;
+      refreshAdminQr();
+      adminQrPollTimer = setInterval(() => {
+        if (isAdminAuthenticated() && latestActive) {
+          refreshAdminQr();
+        }
+      }, 2000);
+    }
+
+    function renderAdminQr() {
+      const authed = isAdminAuthenticated();
+      const liveBody = document.getElementById('liveAdminQrBody');
+      const liveToggleBtn = document.getElementById('btnLiveQrToggle');
+      if (liveBody && liveToggleBtn) {
+        liveBody.style.display = liveQrHidden ? 'none' : 'grid';
+        liveToggleBtn.textContent = liveQrHidden ? 'Show QR' : 'Hide QR';
+      }
+
+      const zones = [
+        document.getElementById('liveAdminQrZone'),
+        document.getElementById('hwAdminQrZone')
+      ];
+      const barMains = [
+        document.getElementById('liveAdminQrBarMain'),
+        document.getElementById('hwAdminQrBarMain')
+      ];
+      const barRotates = [
+        document.getElementById('liveAdminQrRotate'),
+        document.getElementById('hwAdminQrRotate')
+      ];
+      const barOks = [
+        document.getElementById('liveAdminQrBarOk'),
+        document.getElementById('hwAdminQrBarOk')
+      ];
+
+      const nonceEl = document.getElementById('liveAdminQrNonce');
+      const expiryEl = document.getElementById('liveAdminQrExpiry');
+      const linkEl = document.getElementById('liveAdminQrLink');
+      const waitMsgEl = document.getElementById('liveAdminQrWaitingMsg');
+      const statusBadge = document.getElementById('liveAdminQrStatusBadge');
+
+      if (!authed || !latestActive) {
+        lastRenderedAdminQrSvg = null;
+        for (const z of zones) {
+          if (z) {
+            z.innerHTML = '<div style="color:#4b5563;font-family:var(--mono);font-size:0.75rem;text-align:center;padding:12px;">Locked</div>';
+          }
+        }
+        return;
+      }
+
+      const evLabel = latestActiveEventId || 'event';
+      for (const el of barMains) {
+        if (el) el.textContent = `${evLabel} | #${latestActiveCount}`;
+      }
+      for (const el of barOks) {
+        if (el) el.textContent = latestActiveLast ? `OK: ${latestActiveLast}` : 'Scan QR to check in';
+      }
+
+      if (latestAdminQr && latestAdminQr.available && latestAdminQr.qr_svg) {
+        const svgChanged = latestAdminQr.qr_svg !== lastRenderedAdminQrSvg;
+        if (svgChanged) {
+          lastRenderedAdminQrSvg = latestAdminQr.qr_svg;
+          const svgB64 = bytesToB64(new TextEncoder().encode(latestAdminQr.qr_svg));
+          const imgHtml = `<img class="screen-qr-svg" alt="Live ESP32-S3 QR Code" src="data:image/svg+xml;base64,${svgB64}" />`;
+          for (const z of zones) {
+            if (z) z.innerHTML = imgHtml;
+          }
+        }
+
+        const rotSecs = Math.max(0, Number(latestAdminQr.rotate_in_secs ?? 0));
+        const expSecs = Math.max(0, Number(latestAdminQr.claim_expires_in_secs ?? 0));
+        for (const el of barRotates) {
+          if (el) el.textContent = `${rotSecs}s`;
+        }
+        if (nonceEl) nonceEl.textContent = latestAdminQr.nonce || '—';
+        if (expiryEl) expiryEl.textContent = `${expSecs}s remaining`;
+        if (statusBadge) {
+          statusBadge.className = 'badge badge-live';
+          statusBadge.textContent = 'Live Sync';
+        }
+        if (linkEl && latestAdminQr.qr_url) {
+          linkEl.href = safeUrl(latestAdminQr.qr_url);
+          linkEl.style.display = 'inline-block';
+        }
+        if (waitMsgEl) waitMsgEl.style.display = 'none';
+      } else {
+        lastRenderedAdminQrSvg = null;
+        for (const z of zones) {
+          if (z) {
+            z.innerHTML = '<div style="color:#4b5563;font-family:var(--mono);font-size:0.75rem;text-align:center;padding:12px;">Waiting for ESP32-S3 QR sync...</div>';
+          }
+        }
+        for (const el of barRotates) {
+          if (el) el.textContent = '--s';
+        }
+        if (nonceEl) nonceEl.textContent = '—';
+        if (expiryEl) expiryEl.textContent = 'Waiting for terminal';
+        if (statusBadge) {
+          statusBadge.className = 'badge badge-standby';
+          statusBadge.textContent = 'Waiting for ESP32';
+        }
+        if (linkEl) linkEl.style.display = 'none';
+        if (waitMsgEl) waitMsgEl.style.display = 'inline';
+      }
+    }
+
+    async function refreshAdminQr() {
+      if (!isAdminAuthenticated()) return;
+      try {
+        const res = await fetch('/api/admin/qr', {
+          headers: { Authorization: `Bearer ${adminSessionToken}` },
+          cache: 'no-store'
+        });
+        if (res.status === 401) {
+          await signOutAdmin(true);
+          showToast('warn', 'Admin QR session expired', 'Please sign in again to view the live QR.');
+          return;
+        }
+        if (!res.ok) return;
+        const data = await parseJsonSafe(res);
+        latestAdminQr = data;
+        renderAdminQr();
+      } catch (err) {
+        console.error('Admin QR refresh error:', err);
+      }
+    }
+
+    async function signInAdmin() {
+      if (isSigningInAdmin) return;
+      isSigningInAdmin = true;
+      try {
+        if (!connectedWallet) {
+          await connectWallet();
+        }
+        if (!isAdminConnected()) {
+          throw new Error(`Wallet (${shortKey(connectedWallet.pubkey)}) is not in ADMIN_PUBKEYS.`);
+        }
+        if (typeof connectedWallet.provider.signMessage !== 'function') {
+          throw new Error(`${connectedWallet.name} does not support message signing.`);
+        }
+
+        const timestamp = Math.floor(Date.now() / 1000);
+        const message = `attend-sol:admin-auth:${connectedWallet.pubkey}:${timestamp}`;
+        const msgBytes = new TextEncoder().encode(message);
+
+        const signed = await connectedWallet.provider.signMessage(msgBytes, 'utf8');
+        const rawSig = (signed && signed.signature) ? signed.signature : signed;
+        if (!rawSig || rawSig.length !== 64) {
+          throw new Error('Wallet returned an invalid 64-byte Ed25519 signature.');
+        }
+
+        const res = await fetch('/api/admin/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            organizer: connectedWallet.pubkey,
+            timestamp,
+            signature_b64: bytesToB64(new Uint8Array(rawSig))
+          })
+        });
+        const data = await parseJsonSafe(res);
+        if (!res.ok) {
+          throw new Error(data.error || `Admin sign-in failed (HTTP ${res.status})`);
+        }
+
+        adminSessionToken = data.token;
+        adminSessionPubkey = data.admin || connectedWallet.pubkey;
+        liveQrHidden = false;
+        syncAdminAuthBodyClass();
+        updateHardwareMirror();
+        startAdminQrPolling();
+        showToast('ok', 'Admin QR unlocked', 'Live hardware QR mirror is now visible only to your session.');
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        showToast('err', 'Admin sign-in failed', msg);
+      } finally {
+        isSigningInAdmin = false;
+      }
+    }
+
+    async function signOutAdmin(silent) {
+      const tokenToRevoke = adminSessionToken;
+      adminSessionToken = null;
+      adminSessionPubkey = null;
+      latestAdminQr = null;
+      lastRenderedAdminQrSvg = null;
+      stopAdminQrPolling();
+      syncAdminAuthBodyClass();
+      renderAdminQr();
+      updateHardwareMirror();
+
+      if (tokenToRevoke) {
+        try {
+          await fetch('/api/admin/logout', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenToRevoke}` }
+          });
+        } catch (_) {}
+      }
+      if (!silent) {
+        showToast('info', 'Admin QR locked', 'Live QR mirror is hidden again.');
+      }
+    }
+
+    function getRouteSubtitle(route) {
+      if (route === 'events') {
+        return isAdminConnected()
+          ? 'Launch new on-chain sessions, manage active status, and export records'
+          : 'On-chain attendance sessions and verified history on Solana';
+      }
+      return (ROUTE_META[route] || ROUTE_META.live).subtitle;
+    }
+
+    function updateStandbyCopy(isAdmin) {
+      const desc = document.getElementById('liveStandbyDesc');
+      if (!desc) return;
+      desc.textContent = isAdmin
+        ? 'The physical ST7789 terminal is currently displaying the Solana Standby HUD. Launch a new on-chain session or reactivate an open event to begin recording attendance.'
+        : 'The physical ST7789 terminal is currently displaying the Solana Standby HUD, waiting for the organizer to start a session.';
+    }
+
     function applyRoute(route) {
       activeRoute = VALID_ROUTES.includes(route) ? route : 'live';
 
@@ -2549,7 +2885,7 @@
 
       const meta = ROUTE_META[activeRoute] || ROUTE_META.live;
       document.getElementById('headerTitle').textContent = meta.title;
-      document.getElementById('headerSubtitle').textContent = meta.subtitle;
+      document.getElementById('headerSubtitle').textContent = getRouteSubtitle(activeRoute);
 
       if (activeRoute === 'events') {
         loadEvents();
@@ -2581,6 +2917,26 @@
       const switchBtn = document.getElementById('btnHeaderSwitchWallet');
       const useConnBtn = document.getElementById('btnUseConnectedWallet');
 
+      const prevIsAdmin = document.body.classList.contains('is-admin');
+      const isAdmin = isAdminConnected();
+      const currentPubkey = connectedWallet ? connectedWallet.pubkey : null;
+      const changed = (isAdmin !== prevIsAdmin) || (currentPubkey !== lastWalletPubkey);
+      lastWalletPubkey = currentPubkey;
+
+      document.body.classList.toggle('is-admin', isAdmin);
+      if (adminSessionToken && (!isAdmin || currentPubkey !== adminSessionPubkey)) {
+        signOutAdmin(true);
+      } else {
+        syncAdminAuthBodyClass();
+      }
+      updateStandbyCopy(isAdmin);
+      if (activeRoute === 'events') {
+        document.getElementById('headerSubtitle').textContent = getRouteSubtitle('events');
+      }
+      if (changed && eventsLoadedOnce) {
+        renderEventsTable(eventsCache);
+      }
+
       if (!connectedWallet) {
         btn.classList.remove('connected');
         btn.title = 'Connect Phantom or Solflare wallet';
@@ -2599,7 +2955,6 @@
       switchBtn.style.display = 'inline-flex';
       if (useConnBtn) useConnBtn.style.display = 'inline-flex';
 
-      const isAdmin = adminPubkeys.includes(connectedWallet.pubkey);
       badge.style.display = 'inline-block';
       if (isAdmin) {
         badge.className = 'wallet-admin-tag';
@@ -2625,6 +2980,25 @@
         provider: detected.provider,
         pubkey: pk.toString()
       };
+      if (detected.provider && typeof detected.provider.on === 'function' && !detected.provider._attendSolBound) {
+        detected.provider._attendSolBound = true;
+        detected.provider.on('accountChanged', (nextPk) => {
+          if (!nextPk) {
+            connectedWallet = null;
+          } else {
+            connectedWallet = {
+              name: detected.name,
+              provider: detected.provider,
+              pubkey: nextPk.toString()
+            };
+          }
+          updateWalletUI();
+        });
+        detected.provider.on('disconnect', () => {
+          connectedWallet = null;
+          updateWalletUI();
+        });
+      }
       updateWalletUI();
       showToast('ok', `${connectedWallet.name} connected`, shortKey(connectedWallet.pubkey));
       return connectedWallet;
@@ -2649,7 +3023,7 @@
         return `<div class="empty">${esc(emptyMsg)}</div>`;
       }
 
-      let html = '<table><thead><tr><th>Attendee Wallet</th><th>Checked In</th><th>Nonce</th><th>On-Chain Proof</th></tr></thead><tbody>';
+      let html = '<table><thead><tr><th>Attendee Wallet</th><th>Checked In (UTC+3)</th><th>Nonce</th><th>On-Chain Proof</th></tr></thead><tbody>';
       for (const item of list) {
         const dt = formatDateTime(item.checked_in_at);
         const fullWallet = item.attendee || item.attendee_short || '';
@@ -2741,10 +3115,11 @@
         const pdaUrl = safeUrl(ev.explorer_url || explorerAddressUrl(ev.event_pda));
         const isSelected = inspectedEvent && inspectedEvent.event_pda === ev.event_pda;
 
-        const setActiveBtn = (!ev.is_current && ev.is_active)
+        const showAdminActions = isAdminConnected();
+        const setActiveBtn = (showAdminActions && !ev.is_current && ev.is_active)
           ? `<button type="button" class="btn-accent-outline btn-sm" data-action="activate" data-pda="${esc(ev.event_pda)}" data-event-id="${esc(ev.event_id)}">Set Active</button>`
           : '';
-        const endBtn = (ev.is_current && ev.is_active)
+        const endBtn = (showAdminActions && ev.is_current && ev.is_active)
           ? `<button type="button" class="btn-danger btn-sm" data-action="end" data-pda="${esc(ev.event_pda)}" data-event-id="${esc(ev.event_id)}" data-organizer="${esc(ev.organizer || '')}">End</button>`
           : '';
 
@@ -3005,7 +3380,7 @@
 
         if (targetOrganizer && connectedWallet.pubkey === targetOrganizer) {
           if (!window.solanaWeb3) {
-            throw new Error('Failed to load @solana/web3.js from CDN. Check internet connection.');
+            throw new Error('Failed to load local @solana/web3.js bundle. Refresh the page and try again.');
           }
 
           setBoxStatus(boxId, 'info', `Preparing on-chain close transaction for "${esc(targetId)}"...`);
@@ -3109,12 +3484,12 @@
 
     // Hardware Terminal Telemetry (no QR ever rendered or mirrored on web)
     function updateHardwareClockAndMirrorTick() {
-      const now = new Date();
-      const hh = String(now.getUTCHours()).padStart(2, '0');
-      const mm = String(now.getUTCMinutes()).padStart(2, '0');
-      const ss = String(now.getUTCSeconds()).padStart(2, '0');
+      const shifted = new Date(Date.now() + DISPLAY_TZ_OFFSET_SECS * 1000);
+      const hh = String(shifted.getUTCHours()).padStart(2, '0');
+      const mm = String(shifted.getUTCMinutes()).padStart(2, '0');
+      const ss = String(shifted.getUTCSeconds()).padStart(2, '0');
       const clockEl = document.getElementById('mirrorUtcClock');
-      if (clockEl) clockEl.textContent = `${hh}:${mm}:${ss} UTC`;
+      if (clockEl) clockEl.textContent = `${hh}:${mm}:${ss} UTC+3`;
     }
 
     function updateHardwareMirror() {
@@ -3127,16 +3502,17 @@
         activeWrap.style.display = 'flex';
         standbyWrap.style.display = 'none';
         modeBadge.className = 'badge badge-live';
-        modeBadge.textContent = 'On-Site QR Active';
+        modeBadge.textContent = isAdminAuthenticated() ? 'Admin QR Mirror' : 'On-Site QR Active';
         if (telPill) {
           telPill.className = 'badge badge-live';
-          telPill.textContent = 'On-Site Only';
+          telPill.textContent = isAdminAuthenticated() ? 'Admin Unlocked' : 'On-Site Only';
         }
 
         const barMain = document.getElementById('mirrorBarMain');
         const barOk = document.getElementById('mirrorBarOk');
         barMain.textContent = `${latestActiveEventId || 'event'} (#${latestActiveCount})`;
         barOk.textContent = latestActiveLast || 'Waiting for scan...';
+        renderAdminQr();
         updateHardwareClockAndMirrorTick();
       } else {
         activeWrap.style.display = 'none';
@@ -3244,7 +3620,7 @@
                 <tr>
                   <th>Event Session</th>
                   <th>Status</th>
-                  <th>Checked In (UTC)</th>
+                  <th>Checked In (UTC+3)</th>
                   <th>Nonce</th>
                   <th>Attendance PDA</th>
                   <th>Proof</th>
@@ -3373,6 +3749,9 @@
           lastLivePdaRenderKey = null;
           lastLiveFeedFingerprint = null;
           liveDisplayedAttendees = [];
+          latestAdminQr = null;
+          lastRenderedAdminQrSvg = null;
+          renderAdminQr();
         }
 
         // View 3: Hardware Terminal Pubkey & Mirror
@@ -3463,6 +3842,17 @@
       }
     });
 
+    document.getElementById('btnAdminSignIn').addEventListener('click', signInAdmin);
+    document.getElementById('btnLiveUnlockQr').addEventListener('click', signInAdmin);
+    document.getElementById('btnHwUnlockQr').addEventListener('click', signInAdmin);
+    document.getElementById('btnAdminSignOut').addEventListener('click', () => signOutAdmin(false));
+    document.getElementById('btnLiveQrLock').addEventListener('click', () => signOutAdmin(false));
+    document.getElementById('btnHwLockQr').addEventListener('click', () => signOutAdmin(false));
+    document.getElementById('btnLiveQrToggle').addEventListener('click', () => {
+      liveQrHidden = !liveQrHidden;
+      renderAdminQr();
+    });
+
     // Live Session Actions
     document.getElementById('btnEndEvent').addEventListener('click', (e) => {
       endActiveEvent(
@@ -3523,7 +3913,7 @@
         }
 
         if (!window.solanaWeb3) {
-          throw new Error('Failed to load @solana/web3.js from CDN. Check internet connection.');
+          throw new Error('Failed to load local @solana/web3.js bundle. Refresh the page and try again.');
         }
 
         setBoxStatus('organizerStatus', 'info', `Preparing on-chain event "${esc(eventId)}" on Solana Devnet...`);

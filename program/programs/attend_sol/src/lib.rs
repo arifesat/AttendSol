@@ -7,7 +7,7 @@ pub mod state;
 
 use crate::ed25519::verify_preceding_ed25519_ix;
 use crate::errors::AttendSolError;
-use crate::state::{AttendanceRecord, AttendanceRecorded, EventAccount};
+use crate::state::{AttendanceRecord, AttendanceRecorded, EventAccount, UsedNonce};
 
 // Placeholder ID; synced with `anchor keys sync` before building and deploying.
 declare_id!("9DSZQZrQx1BgypkQk6sdDtJzCgdjwpxr8PVzZMePwWv7");
@@ -88,6 +88,12 @@ pub mod attend_sol {
         attendance.nonce = nonce;
         attendance.bump = ctx.bumps.attendance;
 
+        let used_nonce = &mut ctx.accounts.used_nonce;
+        used_nonce.expires_at = timestamp
+            .checked_add(MAX_QR_AGE_SECS + MAX_FUTURE_SKEW_SECS)
+            .ok_or(AttendSolError::MathOverflow)?;
+        used_nonce.bump = ctx.bumps.used_nonce;
+
         event.attendee_count = event
             .attendee_count
             .checked_add(1)
@@ -102,6 +108,18 @@ pub mod attend_sol {
             attendee_count: event.attendee_count,
         });
 
+        Ok(())
+    }
+
+    /// Closes an expired `UsedNonce` PDA after its QR validity window has elapsed,
+    /// returning its rent lamports to `recipient`.
+    pub fn close_expired_nonce(ctx: Context<CloseExpiredNonce>, nonce: u64) -> Result<()> {
+        let _ = nonce;
+        let now = Clock::get()?.unix_timestamp;
+        require!(
+            now > ctx.accounts.used_nonce.expires_at,
+            AttendSolError::NonceNotExpired
+        );
         Ok(())
     }
 }
@@ -135,6 +153,7 @@ pub struct SetEventActive<'info> {
 }
 
 #[derive(Accounts)]
+#[instruction(timestamp: i64, nonce: u64)]
 pub struct RecordAttendance<'info> {
     #[account(
         mut,
@@ -150,10 +169,37 @@ pub struct RecordAttendance<'info> {
         bump
     )]
     pub attendance: Account<'info, AttendanceRecord>,
+    #[account(
+        init,
+        payer = attendee,
+        space = 8 + UsedNonce::INIT_SPACE,
+        seeds = [b"nonce", event.key().as_ref(), &nonce.to_le_bytes()],
+        bump
+    )]
+    pub used_nonce: Account<'info, UsedNonce>,
     #[account(mut)]
     pub attendee: Signer<'info>,
     /// CHECK: Verified via address constraint to be the Solana Instructions sysvar.
     #[account(address = sysvar_instructions::ID)]
     pub instructions_sysvar: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(nonce: u64)]
+pub struct CloseExpiredNonce<'info> {
+    #[account(
+        seeds = [b"event", event.organizer.as_ref(), event.event_id.as_bytes()],
+        bump = event.bump
+    )]
+    pub event: Account<'info, EventAccount>,
+    #[account(
+        mut,
+        seeds = [b"nonce", event.key().as_ref(), &nonce.to_le_bytes()],
+        bump = used_nonce.bump,
+        close = recipient
+    )]
+    pub used_nonce: Account<'info, UsedNonce>,
+    #[account(mut)]
+    pub recipient: Signer<'info>,
 }

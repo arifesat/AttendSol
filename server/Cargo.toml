@@ -17,6 +17,8 @@ sha2 = "0.10"
 bs58 = "0.5"
 base64 = "0.22"
 dotenvy = "0.15"
+getrandom = "0.2"
+qrcodegen = "1.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tower-http = { version = "0.6", features = ["cors"] }

@@ -20,4 +20,6 @@ pub enum AttendSolError {
     MessageMismatch,
     #[msg("Attendee count overflow")]
     MathOverflow,
+    #[msg("Nonce has not expired yet and cannot be closed")]
+    NonceNotExpired,
 }

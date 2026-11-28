@@ -24,6 +24,10 @@ pub const INSTRUCTIONS_SYSVAR_ID_STR: &str = "Sysvar1nstructions1111111111111111
 /// `11111111111111111111111111111111`
 pub const SYSTEM_PROGRAM_ID_STR: &str = "11111111111111111111111111111111";
 
+/// Native Solana Compute Budget program ID:
+/// `ComputeBudget111111111111111111111111111111`
+pub const COMPUTE_BUDGET_PROGRAM_ID_STR: &str = "ComputeBudget111111111111111111111111111111";
+
 /// Anchor account discriminators from `program/target/idl/attend_sol.json`.
 pub const EVENT_ACCOUNT_DISCRIMINATOR: [u8; 8] = [98, 136, 32, 165, 133, 231, 243, 154];
 pub const ATTENDANCE_RECORD_DISCRIMINATOR: [u8; 8] = [207, 57, 71, 145, 143, 128, 238, 179];
@@ -79,6 +83,7 @@ pub struct ParsedLegacyTx {
     pub account_keys: Vec<[u8; 32]>,
     pub recent_blockhash: [u8; 32],
     pub instructions: Vec<ParsedInstruction>,
+    pub message_bytes: Vec<u8>,
 }
 
 /// Verified details extracted from a signed `record_attendance` transaction.
@@ -86,6 +91,7 @@ pub struct ParsedLegacyTx {
 pub struct ValidatedAttendanceTx {
     pub attendee: [u8; 32],
     pub attendance_pda: [u8; 32],
+    pub used_nonce_pda: [u8; 32],
     pub timestamp: i64,
     pub nonce: u64,
 }
@@ -235,6 +241,17 @@ pub fn derive_attendance_pda(
 ) -> ([u8; 32], u8) {
     find_program_address(
         &[b"attendance", event_pda.as_slice(), attendee.as_slice()],
+        program_id,
+    )
+}
+
+pub fn derive_used_nonce_pda(
+    program_id: &[u8; 32],
+    event_pda: &[u8; 32],
+    nonce: u64,
+) -> ([u8; 32], u8) {
+    find_program_address(
+        &[b"nonce", event_pda.as_slice(), &nonce.to_le_bytes()],
         program_id,
     )
 }
@@ -635,6 +652,7 @@ pub fn parse_legacy_transaction(raw: &[u8]) -> Result<ParsedLegacyTx, String> {
     }
 
     // Message header: 3 bytes. In Solana wire format, bit 7 set on byte 0 signals a versioned message.
+    let message_start = offset;
     if offset + 3 > raw.len() {
         return Err("truncated transaction message header".to_string());
     }
@@ -742,73 +760,245 @@ pub fn parse_legacy_transaction(raw: &[u8]) -> Result<ParsedLegacyTx, String> {
         account_keys,
         recent_blockhash,
         instructions,
+        message_bytes: raw[message_start..].to_vec(),
     })
 }
 
+/// Verify every required Ed25519 transaction signature locally over the serialized message bytes.
+fn verify_tx_signatures(tx: &ParsedLegacyTx) -> Result<(), String> {
+    let required = tx.num_required_signatures as usize;
+    if tx.signatures.len() != required || tx.account_keys.len() < required {
+        return Err("transaction signature section does not match required signers".to_string());
+    }
+    for i in 0..required {
+        verify_ed25519_signature(&tx.account_keys[i], &tx.message_bytes, &tx.signatures[i])
+            .map_err(|_| format!("invalid wallet Ed25519 transaction signature at index {i}"))?;
+    }
+    Ok(())
+}
+
+/// Filter out up to 2 optional `ComputeBudget111111111111111111111111111111` instructions,
+/// returning all remaining instructions with their original transaction indices.
+fn extract_non_budget_instructions(
+    tx: &ParsedLegacyTx,
+) -> Result<Vec<(usize, &ParsedInstruction)>, String> {
+    let compute_budget_id = decode_pubkey(COMPUTE_BUDGET_PROGRAM_ID_STR)?;
+    let mut budget_count = 0usize;
+    let mut non_budget = Vec::new();
+
+    for (idx, ix) in tx.instructions.iter().enumerate() {
+        let prog_id = tx.account_keys[ix.program_id_index as usize];
+        if prog_id == compute_budget_id {
+            budget_count += 1;
+            if budget_count > 2 {
+                return Err(
+                    "transaction contains too many ComputeBudget instructions (max 2)".to_string(),
+                );
+            }
+        } else {
+            non_budget.push((idx, ix));
+        }
+    }
+
+    Ok(non_budget)
+}
+
+fn read_u16_le(data: &[u8], offset: usize) -> Result<u16, String> {
+    let bytes: [u8; 2] = data
+        .get(offset..offset + 2)
+        .ok_or_else(|| "truncated Ed25519SigVerify header".to_string())?
+        .try_into()
+        .map_err(|_| "invalid Ed25519SigVerify header".to_string())?;
+    Ok(u16::from_le_bytes(bytes))
+}
+
+/// Strictly verify an inline `Ed25519SigVerify` instruction matching the on-chain Anchor parser
+/// (`u16::MAX` inline offsets, 1 signature, exact device pubkey, exact message, valid Ed25519 sig).
+fn verify_inline_ed25519_ix(
+    ix: &ParsedInstruction,
+    expected_device_pubkey: &[u8; 32],
+    expected_message: &[u8],
+) -> Result<(), String> {
+    if !ix.accounts.is_empty() {
+        return Err("Ed25519SigVerify instruction must not reference accounts".to_string());
+    }
+    let data = ix.data.as_slice();
+    if data.len() < 16 {
+        return Err("Ed25519SigVerify instruction data too short".to_string());
+    }
+    if data[0] != 1 || data[1] != 0 {
+        return Err("Ed25519SigVerify instruction must verify exactly 1 signature".to_string());
+    }
+
+    let sig_offset = read_u16_le(data, 2)? as usize;
+    let sig_ix_idx = read_u16_le(data, 4)?;
+    let pubkey_offset = read_u16_le(data, 6)? as usize;
+    let pubkey_ix_idx = read_u16_le(data, 8)?;
+    let msg_offset = read_u16_le(data, 10)? as usize;
+    let msg_size = read_u16_le(data, 12)? as usize;
+    let msg_ix_idx = read_u16_le(data, 14)?;
+
+    if sig_ix_idx != u16::MAX || pubkey_ix_idx != u16::MAX || msg_ix_idx != u16::MAX {
+        return Err(
+            "Ed25519SigVerify instruction must use inline offsets (u16::MAX)".to_string(),
+        );
+    }
+
+    let sig_end = sig_offset
+        .checked_add(64)
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| "Ed25519SigVerify signature slice out of bounds".to_string())?;
+    let pubkey_end = pubkey_offset
+        .checked_add(32)
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| "Ed25519SigVerify pubkey slice out of bounds".to_string())?;
+    let msg_end = msg_offset
+        .checked_add(msg_size)
+        .filter(|&end| end <= data.len())
+        .ok_or_else(|| "Ed25519SigVerify message slice out of bounds".to_string())?;
+
+    let pubkey_slice = &data[pubkey_offset..pubkey_end];
+    if pubkey_slice != expected_device_pubkey {
+        return Err("Ed25519SigVerify public key does not match authorized device".to_string());
+    }
+
+    let msg_slice = &data[msg_offset..msg_end];
+    if msg_slice != expected_message {
+        return Err(
+            "Ed25519SigVerify message does not match expected event_id:timestamp:nonce".to_string(),
+        );
+    }
+
+    let mut sig_bytes = [0u8; 64];
+    sig_bytes.copy_from_slice(&data[sig_offset..sig_end]);
+    verify_device_signature(expected_device_pubkey, msg_slice, &sig_bytes)?;
+
+    Ok(())
+}
+
 /// Validate a base64-encoded legacy Solana transaction BEFORE relaying to RPC.
-/// Requires an instruction invoking `expected_program_id` with the `record_attendance`
-/// discriminator referencing `expected_event_pda`, a signer `attendee`, and the derived
-/// `attendance_pda`.
+/// Enforces:
+/// - Legacy wire format only; 0..=2 optional `ComputeBudget` instructions and NO other extra ixs.
+/// - Exact non-budget sequence `[Ed25519SigVerify, attend_sol::record_attendance]` with
+///   `Ed25519SigVerify` immediately preceding (`idx - 1`) `record_attendance`.
+/// - Valid inline `Ed25519SigVerify` proof for `expected_device_pubkey` over `"{event_id}:{ts}:{nonce}"`.
+/// - Exact 6 accounts on `record_attendance`:
+///   `[event_pda, attendance_pda, used_nonce_pda, attendee (signer), instructions_sysvar, system_program]`.
+/// - Valid attendee Ed25519 transaction signature(s) over exact serialized message bytes.
 pub fn validate_attendance_tx(
     signed_tx_b64: &str,
     expected_program_id: &[u8; 32],
     expected_event_pda: &[u8; 32],
+    expected_event_id: &str,
+    expected_device_pubkey: &[u8; 32],
 ) -> Result<ValidatedAttendanceTx, String> {
     let raw = B64_STD
         .decode(signed_tx_b64.trim())
         .map_err(|e| format!("invalid base64 transaction: {e}"))?;
     let tx = parse_legacy_transaction(&raw)?;
-    let disc = anchor_discriminator("record_attendance");
+    let non_budget = extract_non_budget_instructions(&tx)?;
 
-    for ix in &tx.instructions {
-        if tx.account_keys[ix.program_id_index as usize] != *expected_program_id {
-            continue;
-        }
-        if ix.data.len() != 24 || ix.data[..8] != disc {
-            continue;
-        }
-        // Anchor account order: [event, attendance, attendee, instructions_sysvar, system_program]
-        if ix.accounts.len() < 3 {
-            return Err("record_attendance instruction has too few accounts".to_string());
-        }
-        let event_key = tx.account_keys[ix.accounts[0] as usize];
-        if event_key != *expected_event_pda {
-            return Err(format!(
-                "transaction references wrong event PDA '{}' (expected '{}')",
-                encode_pubkey(&event_key),
-                encode_pubkey(expected_event_pda)
-            ));
-        }
-
-        let attendee_idx = ix.accounts[2] as usize;
-        if attendee_idx >= tx.num_required_signatures as usize {
-            return Err("attendee account must be a transaction signer".to_string());
-        }
-        let attendee = tx.account_keys[attendee_idx];
-
-        let (expected_attendance_pda, _) =
-            derive_attendance_pda(expected_program_id, expected_event_pda, &attendee);
-        let attendance_pda = tx.account_keys[ix.accounts[1] as usize];
-        if attendance_pda != expected_attendance_pda {
-            return Err("transaction references invalid attendance PDA".to_string());
-        }
-
-        let timestamp = i64::from_le_bytes(ix.data[8..16].try_into().unwrap());
-        let nonce = u64::from_le_bytes(ix.data[16..24].try_into().unwrap());
-
-        return Ok(ValidatedAttendanceTx {
-            attendee,
-            attendance_pda,
-            timestamp,
-            nonce,
-        });
+    if non_budget.len() != 2 {
+        return Err(format!(
+            "attendance transaction must contain exactly Ed25519SigVerify and record_attendance instructions (found {} non-budget instructions)",
+            non_budget.len()
+        ));
     }
 
-    Err("transaction does not invoke attend_sol::record_attendance for the active event".to_string())
+    let (ed_idx, ed_ix) = non_budget[0];
+    let (rec_idx, rec_ix) = non_budget[1];
+
+    if rec_idx != ed_idx + 1 {
+        return Err(
+            "Ed25519SigVerify instruction must immediately precede record_attendance".to_string(),
+        );
+    }
+
+    let ed25519_program_id = decode_pubkey(ED25519_PROGRAM_ID_STR)?;
+    let instructions_sysvar_id = decode_pubkey(INSTRUCTIONS_SYSVAR_ID_STR)?;
+    let system_program_id = decode_pubkey(SYSTEM_PROGRAM_ID_STR)?;
+
+    if tx.account_keys[ed_ix.program_id_index as usize] != ed25519_program_id {
+        return Err("first non-budget instruction must invoke Ed25519SigVerify".to_string());
+    }
+
+    if tx.account_keys[rec_ix.program_id_index as usize] != *expected_program_id {
+        return Err(
+            "second non-budget instruction must invoke the configured attend_sol program"
+                .to_string(),
+        );
+    }
+
+    let disc = anchor_discriminator("record_attendance");
+    if rec_ix.data.len() != 24 || rec_ix.data[..8] != disc {
+        return Err("invalid attend_sol::record_attendance instruction data".to_string());
+    }
+
+    // Anchor account order (6 accounts):
+    // [event, attendance, used_nonce, attendee, instructions_sysvar, system_program]
+    if rec_ix.accounts.len() != 6 {
+        return Err(format!(
+            "record_attendance instruction must reference exactly 6 accounts, got {}",
+            rec_ix.accounts.len()
+        ));
+    }
+
+    let event_key = tx.account_keys[rec_ix.accounts[0] as usize];
+    if event_key != *expected_event_pda {
+        return Err(format!(
+            "transaction references wrong event PDA '{}' (expected '{}')",
+            encode_pubkey(&event_key),
+            encode_pubkey(expected_event_pda)
+        ));
+    }
+
+    let attendee_idx = rec_ix.accounts[3] as usize;
+    if attendee_idx >= tx.num_required_signatures as usize {
+        return Err("attendee account must be a transaction signer".to_string());
+    }
+    let attendee = tx.account_keys[attendee_idx];
+
+    let timestamp = i64::from_le_bytes(rec_ix.data[8..16].try_into().unwrap());
+    let nonce = u64::from_le_bytes(rec_ix.data[16..24].try_into().unwrap());
+
+    let (expected_attendance_pda, _) =
+        derive_attendance_pda(expected_program_id, expected_event_pda, &attendee);
+    let attendance_pda = tx.account_keys[rec_ix.accounts[1] as usize];
+    if attendance_pda != expected_attendance_pda {
+        return Err("transaction references invalid attendance PDA".to_string());
+    }
+
+    let (expected_used_nonce_pda, _) =
+        derive_used_nonce_pda(expected_program_id, expected_event_pda, nonce);
+    let used_nonce_pda = tx.account_keys[rec_ix.accounts[2] as usize];
+    if used_nonce_pda != expected_used_nonce_pda {
+        return Err("transaction references invalid used_nonce PDA".to_string());
+    }
+
+    if tx.account_keys[rec_ix.accounts[4] as usize] != instructions_sysvar_id {
+        return Err("record_attendance instruction references invalid instructions sysvar".to_string());
+    }
+    if tx.account_keys[rec_ix.accounts[5] as usize] != system_program_id {
+        return Err("record_attendance instruction references invalid system program".to_string());
+    }
+
+    let expected_msg = build_attendance_message(expected_event_id, timestamp, nonce);
+    verify_inline_ed25519_ix(ed_ix, expected_device_pubkey, expected_msg.as_bytes())?;
+
+    verify_tx_signatures(&tx)?;
+
+    Ok(ValidatedAttendanceTx {
+        attendee,
+        attendance_pda,
+        used_nonce_pda,
+        timestamp,
+        nonce,
+    })
 }
 
 /// Validate a base64-encoded legacy Solana transaction invoking `initialize_event`
 /// for the expected program, event PDA, organizer signer, event_id, and device pubkey.
+/// Rejects extra non-ComputeBudget instructions and verifies wallet Ed25519 signature locally.
 pub fn validate_initialize_event_tx(
     signed_tx_b64: &str,
     expected_program_id: &[u8; 32],
@@ -821,45 +1011,62 @@ pub fn validate_initialize_event_tx(
         .decode(signed_tx_b64.trim())
         .map_err(|e| format!("invalid base64 transaction: {e}"))?;
     let tx = parse_legacy_transaction(&raw)?;
-    let expected_ix_data = build_initialize_event_ix_data(expected_event_id, expected_device_pubkey);
+    let non_budget = extract_non_budget_instructions(&tx)?;
 
-    for ix in &tx.instructions {
-        if tx.account_keys[ix.program_id_index as usize] != *expected_program_id {
-            continue;
-        }
-        if ix.data.len() < 8 || ix.data[..8] != expected_ix_data[..8] {
-            continue;
-        }
-        if ix.data != expected_ix_data {
-            return Err(
-                "initialize_event instruction arguments do not match expected event_id or device_pubkey"
-                    .to_string(),
-            );
-        }
-        // Anchor account order: [event, organizer, system_program]
-        if ix.accounts.len() < 2 {
-            return Err("initialize_event instruction has too few accounts".to_string());
-        }
-        let event_key = tx.account_keys[ix.accounts[0] as usize];
-        if event_key != *expected_event_pda {
-            return Err("initialize_event instruction references wrong event PDA".to_string());
-        }
-        let organizer_idx = ix.accounts[1] as usize;
-        if organizer_idx >= tx.num_required_signatures as usize {
-            return Err("organizer account must be a transaction signer".to_string());
-        }
-        let organizer_key = tx.account_keys[organizer_idx];
-        if organizer_key != *expected_organizer {
-            return Err("initialize_event instruction references wrong organizer".to_string());
-        }
-        return Ok(());
+    if non_budget.len() != 1 {
+        return Err(format!(
+            "initialize_event transaction must contain exactly 1 non-budget instruction (found {})",
+            non_budget.len()
+        ));
     }
 
-    Err("transaction does not invoke attend_sol::initialize_event for the expected event".to_string())
+    let (_, ix) = non_budget[0];
+    if tx.account_keys[ix.program_id_index as usize] != *expected_program_id {
+        return Err("transaction does not invoke the configured attend_sol program".to_string());
+    }
+
+    let expected_ix_data = build_initialize_event_ix_data(expected_event_id, expected_device_pubkey);
+    if ix.data.len() < 8 || ix.data[..8] != expected_ix_data[..8] {
+        return Err("transaction does not invoke attend_sol::initialize_event".to_string());
+    }
+    if ix.data != expected_ix_data {
+        return Err(
+            "initialize_event instruction arguments do not match expected event_id or device_pubkey"
+                .to_string(),
+        );
+    }
+
+    // Anchor account order: [event, organizer, system_program]
+    if ix.accounts.len() != 3 {
+        return Err(format!(
+            "initialize_event instruction must reference exactly 3 accounts, got {}",
+            ix.accounts.len()
+        ));
+    }
+    let event_key = tx.account_keys[ix.accounts[0] as usize];
+    if event_key != *expected_event_pda {
+        return Err("initialize_event instruction references wrong event PDA".to_string());
+    }
+    let organizer_idx = ix.accounts[1] as usize;
+    if organizer_idx >= tx.num_required_signatures as usize {
+        return Err("organizer account must be a transaction signer".to_string());
+    }
+    let organizer_key = tx.account_keys[organizer_idx];
+    if organizer_key != *expected_organizer {
+        return Err("initialize_event instruction references wrong organizer".to_string());
+    }
+    let system_program_id = decode_pubkey(SYSTEM_PROGRAM_ID_STR)?;
+    if tx.account_keys[ix.accounts[2] as usize] != system_program_id {
+        return Err("initialize_event instruction references invalid system program".to_string());
+    }
+
+    verify_tx_signatures(&tx)?;
+    Ok(())
 }
 
 /// Validate a base64-encoded legacy Solana transaction invoking `set_event_active(expected_is_active)`
 /// for the expected program, event PDA, and organizer signer.
+/// Rejects extra non-ComputeBudget instructions and verifies wallet Ed25519 signature locally.
 pub fn validate_set_event_active_tx(
     signed_tx_b64: &str,
     expected_program_id: &[u8; 32],
@@ -871,44 +1078,53 @@ pub fn validate_set_event_active_tx(
         .decode(signed_tx_b64.trim())
         .map_err(|e| format!("invalid base64 transaction: {e}"))?;
     let tx = parse_legacy_transaction(&raw)?;
-    let expected_ix_data = build_set_event_active_ix_data(expected_is_active);
+    let non_budget = extract_non_budget_instructions(&tx)?;
 
-    for ix in &tx.instructions {
-        if tx.account_keys[ix.program_id_index as usize] != *expected_program_id {
-            continue;
-        }
-        if ix.data.len() < 8 || ix.data[..8] != expected_ix_data[..8] {
-            continue;
-        }
-        if ix.data != expected_ix_data {
-            return Err(
-                "set_event_active instruction argument does not match expected is_active flag"
-                    .to_string(),
-            );
-        }
-        // Anchor account order: [event, organizer]
-        if ix.accounts.len() < 2 {
-            return Err("set_event_active instruction has too few accounts".to_string());
-        }
-        let event_key = tx.account_keys[ix.accounts[0] as usize];
-        if event_key != *expected_event_pda {
-            return Err("set_event_active instruction references wrong event PDA".to_string());
-        }
-        let organizer_idx = ix.accounts[1] as usize;
-        if organizer_idx >= tx.num_required_signatures as usize {
-            return Err("organizer account must be a transaction signer".to_string());
-        }
-        let organizer_key = tx.account_keys[organizer_idx];
-        if organizer_key != *expected_organizer {
-            return Err("set_event_active instruction references wrong organizer".to_string());
-        }
-        return Ok(());
+    if non_budget.len() != 1 {
+        return Err(format!(
+            "set_event_active transaction must contain exactly 1 non-budget instruction (found {})",
+            non_budget.len()
+        ));
     }
 
-    Err(
-        "transaction does not invoke attend_sol::set_event_active for the expected event"
-            .to_string(),
-    )
+    let (_, ix) = non_budget[0];
+    if tx.account_keys[ix.program_id_index as usize] != *expected_program_id {
+        return Err("transaction does not invoke the configured attend_sol program".to_string());
+    }
+
+    let expected_ix_data = build_set_event_active_ix_data(expected_is_active);
+    if ix.data.len() < 8 || ix.data[..8] != expected_ix_data[..8] {
+        return Err("transaction does not invoke attend_sol::set_event_active".to_string());
+    }
+    if ix.data != expected_ix_data {
+        return Err(
+            "set_event_active instruction argument does not match expected is_active flag"
+                .to_string(),
+        );
+    }
+
+    // Anchor account order: [event, organizer]
+    if ix.accounts.len() != 2 {
+        return Err(format!(
+            "set_event_active instruction must reference exactly 2 accounts, got {}",
+            ix.accounts.len()
+        ));
+    }
+    let event_key = tx.account_keys[ix.accounts[0] as usize];
+    if event_key != *expected_event_pda {
+        return Err("set_event_active instruction references wrong event PDA".to_string());
+    }
+    let organizer_idx = ix.accounts[1] as usize;
+    if organizer_idx >= tx.num_required_signatures as usize {
+        return Err("organizer account must be a transaction signer".to_string());
+    }
+    let organizer_key = tx.account_keys[organizer_idx];
+    if organizer_key != *expected_organizer {
+        return Err("set_event_active instruction references wrong organizer".to_string());
+    }
+
+    verify_tx_signatures(&tx)?;
+    Ok(())
 }
 
 /// Build an unsigned Solana legacy transaction containing:
@@ -932,6 +1148,7 @@ pub fn build_unsigned_attendance_tx(
     let ed25519_program_id = decode_pubkey(ED25519_PROGRAM_ID_STR)?;
     let instructions_sysvar_id = decode_pubkey(INSTRUCTIONS_SYSVAR_ID_STR)?;
     let system_program_id = decode_pubkey(SYSTEM_PROGRAM_ID_STR)?;
+    let (used_nonce_pda, _) = derive_used_nonce_pda(program_id, event_pda, nonce);
 
     let ed25519_data = build_ed25519_ix_data(device_pubkey, device_signature, message);
     let anchor_data = build_record_attendance_ix_data(timestamp, nonce);
@@ -940,21 +1157,23 @@ pub fn build_unsigned_attendance_tx(
     // 0: attendee             (signer, writable)
     // 1: event_pda            (non-signer, writable)
     // 2: attendance_pda       (non-signer, writable)
-    // 3: ed25519_program      (non-signer, readonly)
-    // 4: attend_sol_program   (non-signer, readonly)
-    // 5: instructions_sysvar  (non-signer, readonly)
-    // 6: system_program       (non-signer, readonly)
-    let accounts: [&[u8; 32]; 7] = [
+    // 3: used_nonce_pda       (non-signer, writable)
+    // 4: ed25519_program      (non-signer, readonly)
+    // 5: attend_sol_program   (non-signer, readonly)
+    // 6: instructions_sysvar  (non-signer, readonly)
+    // 7: system_program       (non-signer, readonly)
+    let accounts: [&[u8; 32]; 8] = [
         attendee,
         event_pda,
         attendance_pda,
+        &used_nonce_pda,
         &ed25519_program_id,
         program_id,
         &instructions_sysvar_id,
         &system_program_id,
     ];
 
-    let mut tx = Vec::with_capacity(512);
+    let mut tx = Vec::with_capacity(544);
 
     // Signatures section: 1 empty 64-byte signature slot for `attendee`.
     write_compact_u16(&mut tx, 1);
@@ -963,7 +1182,7 @@ pub fn build_unsigned_attendance_tx(
     // Message header:
     // num_required_signatures = 1
     // num_readonly_signed_accounts = 0
-    // num_readonly_unsigned_accounts = 4 (indices 3, 4, 5, 6)
+    // num_readonly_unsigned_accounts = 4 (indices 4, 5, 6, 7)
     tx.push(1);
     tx.push(0);
     tx.push(4);
@@ -981,15 +1200,15 @@ pub fn build_unsigned_attendance_tx(
     write_compact_u16(&mut tx, 2);
 
     // Instruction 0: Ed25519SigVerify
-    tx.push(3); // program_id_index
+    tx.push(4); // program_id_index
     write_compact_u16(&mut tx, 0); // 0 accounts
     write_compact_u16(&mut tx, ed25519_data.len());
     tx.extend_from_slice(&ed25519_data);
 
     // Instruction 1: attend_sol::record_attendance
-    // Anchor account order: [event, attendance, attendee, instructions_sysvar, system_program]
-    let ix1_accounts: [u8; 5] = [1, 2, 0, 5, 6];
-    tx.push(4); // program_id_index
+    // Anchor account order: [event, attendance, used_nonce, attendee, instructions_sysvar, system_program]
+    let ix1_accounts: [u8; 6] = [1, 2, 3, 0, 6, 7];
+    tx.push(5); // program_id_index
     write_compact_u16(&mut tx, ix1_accounts.len());
     tx.extend_from_slice(&ix1_accounts);
     write_compact_u16(&mut tx, anchor_data.len());
@@ -1434,17 +1653,71 @@ pub fn extract_attendee_from_signed_tx(signed_tx_b64: &str) -> Result<String, St
 }
 
 #[cfg(test)]
+pub(crate) fn sign_single_signer_legacy_tx(unsigned_tx: &[u8], signing_key: &SigningKey) -> Vec<u8> {
+    let parsed = parse_legacy_transaction(unsigned_tx).expect("valid unsigned legacy tx");
+    assert_eq!(parsed.num_required_signatures, 1);
+    let sig = signing_key.sign(&parsed.message_bytes).to_bytes();
+    let mut signed = Vec::with_capacity(1 + 64 + parsed.message_bytes.len());
+    write_compact_u16(&mut signed, 1);
+    signed.extend_from_slice(&sig);
+    signed.extend_from_slice(&parsed.message_bytes);
+    signed
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
 
+    /// Rebuild a single-signer legacy tx with custom instructions and extra readonly accounts,
+    /// signed by `signer_key`.
+    fn build_custom_signed_tx(
+        signer_key: &SigningKey,
+        extra_writable: &[[u8; 32]],
+        readonly: &[[u8; 32]],
+        instructions: &[(u8, Vec<u8>, Vec<u8>)],
+    ) -> Vec<u8> {
+        let signer_pk = signer_key.verifying_key().to_bytes();
+        let mut keys = Vec::new();
+        keys.push(signer_pk);
+        keys.extend_from_slice(extra_writable);
+        keys.extend_from_slice(readonly);
+
+        let mut message = Vec::new();
+        message.push(1); // num_required_signatures
+        message.push(0); // num_readonly_signed_accounts
+        message.push(readonly.len() as u8);
+        write_compact_u16(&mut message, keys.len());
+        for k in &keys {
+            message.extend_from_slice(k);
+        }
+        message.extend_from_slice(&[9u8; 32]); // recent_blockhash
+        write_compact_u16(&mut message, instructions.len());
+        for (prog_idx, accs, data) in instructions {
+            message.push(*prog_idx);
+            write_compact_u16(&mut message, accs.len());
+            message.extend_from_slice(accs);
+            write_compact_u16(&mut message, data.len());
+            message.extend_from_slice(data);
+        }
+
+        let sig = signer_key.sign(&message).to_bytes();
+        let mut tx = Vec::with_capacity(1 + 64 + message.len());
+        write_compact_u16(&mut tx, 1);
+        tx.extend_from_slice(&sig);
+        tx.extend_from_slice(&message);
+        tx
+    }
+
     #[test]
     fn test_ed25519_verify_and_tx_build() {
-        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
-        let device_pubkey = signing_key.verifying_key().to_bytes();
+        let device_sk = SigningKey::from_bytes(&[7u8; 32]);
+        let device_pubkey = device_sk.verifying_key().to_bytes();
+        let attendee_sk = SigningKey::from_bytes(&[4u8; 32]);
+        let attendee = attendee_sk.verifying_key().to_bytes();
 
         let msg = build_attendance_message("d3p26", 1_764_259_200, 424242);
-        let sig = signing_key.sign(msg.as_bytes()).to_bytes();
+        let sig = device_sk.sign(msg.as_bytes()).to_bytes();
 
         // Test base64url & standard base64 roundtrips
         let sig_b64url = B64_URL.encode(sig);
@@ -1459,14 +1732,14 @@ mod tests {
             verify_device_signature(&device_pubkey, b"d3p26:1764259200:999999", &sig).is_err()
         );
 
-        // Build unsigned tx and validate it
+        // Build unsigned tx, verify exact wire layout, sign it, and validate it
         let program_id = [2u8; 32];
         let organizer = [3u8; 32];
-        let attendee = [4u8; 32];
         let (event_pda, _) = derive_event_pda(&program_id, &organizer, "d3p26");
         let (attendance_pda, _) = derive_attendance_pda(&program_id, &event_pda, &attendee);
+        let (used_nonce_pda, _) = derive_used_nonce_pda(&program_id, &event_pda, 424242);
 
-        let tx = build_unsigned_attendance_tx(
+        let unsigned_tx = build_unsigned_attendance_tx(
             &program_id,
             &event_pda,
             &attendance_pda,
@@ -1480,33 +1753,90 @@ mod tests {
         )
         .unwrap();
 
-        let tx_b64 = B64_STD.encode(&tx);
+        // Verify exact 8-account layout and 6-account record_attendance instruction
+        let parsed = parse_legacy_transaction(&unsigned_tx).unwrap();
+        assert_eq!(parsed.num_required_signatures, 1);
+        assert_eq!(parsed.num_readonly_signed_accounts, 0);
+        assert_eq!(parsed.num_readonly_unsigned_accounts, 4);
+        assert_eq!(parsed.account_keys.len(), 8);
+        assert_eq!(parsed.account_keys[0], attendee);
+        assert_eq!(parsed.account_keys[1], event_pda);
+        assert_eq!(parsed.account_keys[2], attendance_pda);
+        assert_eq!(parsed.account_keys[3], used_nonce_pda);
+        assert_eq!(
+            parsed.account_keys[4],
+            decode_pubkey(ED25519_PROGRAM_ID_STR).unwrap()
+        );
+        assert_eq!(parsed.account_keys[5], program_id);
+        assert_eq!(
+            parsed.account_keys[6],
+            decode_pubkey(INSTRUCTIONS_SYSVAR_ID_STR).unwrap()
+        );
+        assert_eq!(
+            parsed.account_keys[7],
+            decode_pubkey(SYSTEM_PROGRAM_ID_STR).unwrap()
+        );
+        assert_eq!(parsed.instructions.len(), 2);
+        assert_eq!(parsed.instructions[0].program_id_index, 4);
+        assert!(parsed.instructions[0].accounts.is_empty());
+        assert_eq!(parsed.instructions[1].program_id_index, 5);
+        assert_eq!(parsed.instructions[1].accounts, vec![1, 2, 3, 0, 6, 7]);
+
+        // Unsigned tx (all-zero wallet signature) MUST be rejected locally
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&unsigned_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
+
+        // Signed tx MUST pass
+        let signed_tx = sign_single_signer_legacy_tx(&unsigned_tx, &attendee_sk);
+        let tx_b64 = B64_STD.encode(&signed_tx);
         let extracted = extract_attendee_from_signed_tx(&tx_b64).unwrap();
         assert_eq!(extracted, encode_pubkey(&attendee));
 
-        let validated = validate_attendance_tx(&tx_b64, &program_id, &event_pda).unwrap();
+        let validated = validate_attendance_tx(
+            &tx_b64,
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey,
+        )
+        .unwrap();
         assert_eq!(validated.attendee, attendee);
         assert_eq!(validated.attendance_pda, attendance_pda);
+        assert_eq!(validated.used_nonce_pda, used_nonce_pda);
         assert_eq!(validated.timestamp, 1_764_259_200);
         assert_eq!(validated.nonce, 424242);
     }
 
     #[test]
-    fn test_validate_attendance_tx_rejects_malicious_and_versioned() {
-        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
-        let device_pubkey = signing_key.verifying_key().to_bytes();
-        let msg = build_attendance_message("d3p26", 1_764_259_200, 424242);
-        let sig = signing_key.sign(msg.as_bytes()).to_bytes();
+    fn test_validate_attendance_tx_rejects_malicious_bundled_and_bad_sigs() {
+        let device_sk = SigningKey::from_bytes(&[7u8; 32]);
+        let device_pubkey = device_sk.verifying_key().to_bytes();
+        let rogue_device_sk = SigningKey::from_bytes(&[77u8; 32]);
+        let attendee_sk = SigningKey::from_bytes(&[4u8; 32]);
+        let attendee = attendee_sk.verifying_key().to_bytes();
+        let wrong_wallet_sk = SigningKey::from_bytes(&[44u8; 32]);
+
+        let ts = 1_764_259_200i64;
+        let nonce = 424242u64;
+        let msg = build_attendance_message("d3p26", ts, nonce);
+        let sig = device_sk.sign(msg.as_bytes()).to_bytes();
 
         let program_id = [2u8; 32];
         let other_program_id = [88u8; 32];
-        let organizer = [3u8; 32];
-        let attendee = [4u8; 32];
+        let organizer_sk = SigningKey::from_bytes(&[3u8; 32]);
+        let organizer = organizer_sk.verifying_key().to_bytes();
         let (event_pda, _) = derive_event_pda(&program_id, &organizer, "d3p26");
         let (other_event_pda, _) = derive_event_pda(&program_id, &organizer, "other");
         let (attendance_pda, _) = derive_attendance_pda(&program_id, &event_pda, &attendee);
+        let (used_nonce_pda, _) = derive_used_nonce_pda(&program_id, &event_pda, nonce);
 
-        let tx = build_unsigned_attendance_tx(
+        let unsigned_tx = build_unsigned_attendance_tx(
             &program_id,
             &event_pda,
             &attendance_pda,
@@ -1514,53 +1844,248 @@ mod tests {
             &device_pubkey,
             &sig,
             msg.as_bytes(),
-            1_764_259_200,
-            424242,
+            ts,
+            nonce,
             &[9u8; 32],
         )
         .unwrap();
-        let tx_b64 = B64_STD.encode(&tx);
+        let signed_tx = sign_single_signer_legacy_tx(&unsigned_tx, &attendee_sk);
+        let tx_b64 = B64_STD.encode(&signed_tx);
 
-        // Wrong program_id must be rejected
-        assert!(validate_attendance_tx(&tx_b64, &other_program_id, &event_pda).is_err());
+        // Wrong program_id / wrong event_pda / wrong event_id / wrong device_pubkey must fail
+        assert!(validate_attendance_tx(
+            &tx_b64,
+            &other_program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
+        assert!(validate_attendance_tx(
+            &tx_b64,
+            &program_id,
+            &other_event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
+        assert!(validate_attendance_tx(
+            &tx_b64,
+            &program_id,
+            &event_pda,
+            "other-event",
+            &device_pubkey
+        )
+        .is_err());
+        assert!(validate_attendance_tx(
+            &tx_b64,
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &rogue_device_sk.verifying_key().to_bytes()
+        )
+        .is_err());
 
-        // Wrong active event_pda must be rejected
-        assert!(validate_attendance_tx(&tx_b64, &program_id, &other_event_pda).is_err());
+        // Signed with wrong wallet key must fail
+        let bad_wallet_sig_tx = sign_single_signer_legacy_tx(&unsigned_tx, &wrong_wallet_sk);
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&bad_wallet_sig_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
 
         // Versioned v0 transaction (bit 7 set on message header byte 0) must be rejected
-        let mut v0_tx = tx.clone();
-        v0_tx[1 + 64] = 0x80; // version 0 prefix
-        let v0_b64 = B64_STD.encode(&v0_tx);
-        let err = validate_attendance_tx(&v0_b64, &program_id, &event_pda).unwrap_err();
+        let mut v0_tx = signed_tx.clone();
+        v0_tx[1 + 64] = 0x80;
+        let err = validate_attendance_tx(
+            &B64_STD.encode(&v0_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey,
+        )
+        .unwrap_err();
         assert!(err.contains("versioned"));
 
         // Truncated / malformed transaction must be rejected
-        let truncated_b64 = B64_STD.encode(&tx[..40]);
-        assert!(validate_attendance_tx(&truncated_b64, &program_id, &event_pda).is_err());
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&signed_tx[..40]),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
 
         // An initialize_event tx must NOT pass validate_attendance_tx
-        let init_tx = build_unsigned_initialize_event_tx(
+        let init_tx = sign_single_signer_legacy_tx(
+            &build_unsigned_initialize_event_tx(
+                &program_id,
+                &organizer,
+                "d3p26",
+                &device_pubkey,
+                &[9u8; 32],
+            )
+            .unwrap(),
+            &organizer_sk,
+        );
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&init_tx),
             &program_id,
-            &organizer,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
+
+        // Bundled extra non-ComputeBudget instruction (e.g. arbitrary System transfer) MUST be rejected
+        let ed25519_id = decode_pubkey(ED25519_PROGRAM_ID_STR).unwrap();
+        let sysvar_id = decode_pubkey(INSTRUCTIONS_SYSVAR_ID_STR).unwrap();
+        let system_id = decode_pubkey(SYSTEM_PROGRAM_ID_STR).unwrap();
+        let compute_budget_id = decode_pubkey(COMPUTE_BUDGET_PROGRAM_ID_STR).unwrap();
+
+        let ed_ix_data = build_ed25519_ix_data(&device_pubkey, &sig, msg.as_bytes());
+        let rec_ix_data = build_record_attendance_ix_data(ts, nonce);
+
+        // Keys: 0=attendee, 1=event, 2=attendance, 3=used_nonce, 4=ed25519, 5=program, 6=sysvar, 7=system, 8=compute_budget
+        let bundled_extra_tx = build_custom_signed_tx(
+            &attendee_sk,
+            &[event_pda, attendance_pda, used_nonce_pda],
+            &[ed25519_id, program_id, sysvar_id, system_id, compute_budget_id],
+            &[
+                (4, vec![], ed_ix_data.clone()),
+                (5, vec![1, 2, 3, 0, 6, 7], rec_ix_data.clone()),
+                (7, vec![0, 1], vec![2, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0]), // sneaky SystemProgram ix
+            ],
+        );
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&bundled_extra_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
+
+        // 1 prepended ComputeBudget instruction MUST pass
+        let cb1_tx = build_custom_signed_tx(
+            &attendee_sk,
+            &[event_pda, attendance_pda, used_nonce_pda],
+            &[ed25519_id, program_id, sysvar_id, system_id, compute_budget_id],
+            &[
+                (8, vec![], vec![2, 0x20, 0x4e, 0, 0]), // SetComputeUnitLimit
+                (4, vec![], ed_ix_data.clone()),
+                (5, vec![1, 2, 3, 0, 6, 7], rec_ix_data.clone()),
+            ],
+        );
+        validate_attendance_tx(
+            &B64_STD.encode(&cb1_tx),
+            &program_id,
+            &event_pda,
             "d3p26",
             &device_pubkey,
-            &[9u8; 32],
         )
         .unwrap();
-        assert!(
-            validate_attendance_tx(&B64_STD.encode(&init_tx), &program_id, &event_pda).is_err()
+
+        // 2 prepended ComputeBudget instructions MUST pass
+        let cb2_tx = build_custom_signed_tx(
+            &attendee_sk,
+            &[event_pda, attendance_pda, used_nonce_pda],
+            &[ed25519_id, program_id, sysvar_id, system_id, compute_budget_id],
+            &[
+                (8, vec![], vec![2, 0x20, 0x4e, 0, 0]),
+                (8, vec![], vec![3, 1, 0, 0, 0, 0, 0, 0, 0]),
+                (4, vec![], ed_ix_data.clone()),
+                (5, vec![1, 2, 3, 0, 6, 7], rec_ix_data.clone()),
+            ],
         );
+        validate_attendance_tx(
+            &B64_STD.encode(&cb2_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey,
+        )
+        .unwrap();
+
+        // 3 ComputeBudget instructions MUST fail
+        let cb3_tx = build_custom_signed_tx(
+            &attendee_sk,
+            &[event_pda, attendance_pda, used_nonce_pda],
+            &[ed25519_id, program_id, sysvar_id, system_id, compute_budget_id],
+            &[
+                (8, vec![], vec![2, 0x20, 0x4e, 0, 0]),
+                (8, vec![], vec![3, 1, 0, 0, 0, 0, 0, 0, 0]),
+                (8, vec![], vec![3, 2, 0, 0, 0, 0, 0, 0, 0]),
+                (4, vec![], ed_ix_data.clone()),
+                (5, vec![1, 2, 3, 0, 6, 7], rec_ix_data.clone()),
+            ],
+        );
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&cb3_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
+
+        // ComputeBudget wedged BETWEEN Ed25519SigVerify and record_attendance breaks idx-1 adjacency -> MUST fail
+        let cb_between_tx = build_custom_signed_tx(
+            &attendee_sk,
+            &[event_pda, attendance_pda, used_nonce_pda],
+            &[ed25519_id, program_id, sysvar_id, system_id, compute_budget_id],
+            &[
+                (4, vec![], ed_ix_data.clone()),
+                (8, vec![], vec![2, 0x20, 0x4e, 0, 0]),
+                (5, vec![1, 2, 3, 0, 6, 7], rec_ix_data.clone()),
+            ],
+        );
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&cb_between_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
+
+        // Invalid hardware Ed25519 signature inside Ed25519SigVerify ix MUST fail locally
+        let mut bad_ed_data = ed_ix_data;
+        bad_ed_data[48] ^= 0xff; // corrupt first signature byte
+        let bad_hw_sig_tx = build_custom_signed_tx(
+            &attendee_sk,
+            &[event_pda, attendance_pda, used_nonce_pda],
+            &[ed25519_id, program_id, sysvar_id, system_id],
+            &[
+                (4, vec![], bad_ed_data),
+                (5, vec![1, 2, 3, 0, 6, 7], rec_ix_data),
+            ],
+        );
+        assert!(validate_attendance_tx(
+            &B64_STD.encode(&bad_hw_sig_tx),
+            &program_id,
+            &event_pda,
+            "d3p26",
+            &device_pubkey
+        )
+        .is_err());
     }
 
     #[test]
     fn test_validate_initialize_event_tx() {
         let program_id = [2u8; 32];
-        let organizer = [3u8; 32];
-        let wrong_organizer = [4u8; 32];
+        let organizer_sk = SigningKey::from_bytes(&[3u8; 32]);
+        let organizer = organizer_sk.verifying_key().to_bytes();
+        let wrong_organizer_sk = SigningKey::from_bytes(&[4u8; 32]);
+        let wrong_organizer = wrong_organizer_sk.verifying_key().to_bytes();
         let device_pubkey = [5u8; 32];
         let (event_pda, _) = derive_event_pda(&program_id, &organizer, "sol2026");
 
-        let tx = build_unsigned_initialize_event_tx(
+        let unsigned_tx = build_unsigned_initialize_event_tx(
             &program_id,
             &organizer,
             "sol2026",
@@ -1568,7 +2093,33 @@ mod tests {
             &[9u8; 32],
         )
         .unwrap();
-        let tx_b64 = B64_STD.encode(&tx);
+
+        // Unsigned tx must fail
+        assert!(validate_initialize_event_tx(
+            &B64_STD.encode(&unsigned_tx),
+            &program_id,
+            &event_pda,
+            &organizer,
+            "sol2026",
+            &device_pubkey
+        )
+        .is_err());
+
+        // Bad wallet signature must fail
+        let bad_sig_tx = sign_single_signer_legacy_tx(&unsigned_tx, &wrong_organizer_sk);
+        assert!(validate_initialize_event_tx(
+            &B64_STD.encode(&bad_sig_tx),
+            &program_id,
+            &event_pda,
+            &organizer,
+            "sol2026",
+            &device_pubkey
+        )
+        .is_err());
+
+        // Properly signed tx passes
+        let signed_tx = sign_single_signer_legacy_tx(&unsigned_tx, &organizer_sk);
+        let tx_b64 = B64_STD.encode(&signed_tx);
 
         validate_initialize_event_tx(
             &tx_b64,
@@ -1579,6 +2130,50 @@ mod tests {
             &device_pubkey,
         )
         .unwrap();
+
+        // Prepended ComputeBudget instructions pass
+        let system_id = decode_pubkey(SYSTEM_PROGRAM_ID_STR).unwrap();
+        let compute_budget_id = decode_pubkey(COMPUTE_BUDGET_PROGRAM_ID_STR).unwrap();
+        let init_data = build_initialize_event_ix_data("sol2026", &device_pubkey);
+        let cb_init_tx = build_custom_signed_tx(
+            &organizer_sk,
+            &[event_pda],
+            &[program_id, system_id, compute_budget_id],
+            &[
+                (4, vec![], vec![2, 0x20, 0x4e, 0, 0]),
+                (4, vec![], vec![3, 1, 0, 0, 0, 0, 0, 0, 0]),
+                (2, vec![1, 0, 3], init_data.clone()),
+            ],
+        );
+        validate_initialize_event_tx(
+            &B64_STD.encode(&cb_init_tx),
+            &program_id,
+            &event_pda,
+            &organizer,
+            "sol2026",
+            &device_pubkey,
+        )
+        .unwrap();
+
+        // Extra non-budget instruction MUST fail
+        let extra_ix_tx = build_custom_signed_tx(
+            &organizer_sk,
+            &[event_pda],
+            &[program_id, system_id],
+            &[
+                (2, vec![1, 0, 3], init_data),
+                (3, vec![0, 1], vec![2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+            ],
+        );
+        assert!(validate_initialize_event_tx(
+            &B64_STD.encode(&extra_ix_tx),
+            &program_id,
+            &event_pda,
+            &organizer,
+            "sol2026",
+            &device_pubkey
+        )
+        .is_err());
 
         // Wrong event_id / wrong organizer / wrong device_pubkey must fail
         assert!(validate_initialize_event_tx(
@@ -1614,8 +2209,10 @@ mod tests {
     fn test_build_and_validate_set_event_active_tx() {
         let program_id = [2u8; 32];
         let other_program_id = [88u8; 32];
-        let organizer = [3u8; 32];
-        let wrong_organizer = [4u8; 32];
+        let organizer_sk = SigningKey::from_bytes(&[3u8; 32]);
+        let organizer = organizer_sk.verifying_key().to_bytes();
+        let wrong_organizer_sk = SigningKey::from_bytes(&[4u8; 32]);
+        let wrong_organizer = wrong_organizer_sk.verifying_key().to_bytes();
         let (event_pda, _) = derive_event_pda(&program_id, &organizer, "sol2026");
         let (other_event_pda, _) = derive_event_pda(&program_id, &organizer, "other");
 
@@ -1628,7 +2225,7 @@ mod tests {
         assert_eq!(ix_true.len(), 9);
         assert_eq!(ix_true[8], 1);
 
-        let tx = build_unsigned_set_event_active_tx(
+        let unsigned_tx = build_unsigned_set_event_active_tx(
             &program_id,
             &organizer,
             &event_pda,
@@ -1636,7 +2233,7 @@ mod tests {
             &[9u8; 32],
         )
         .unwrap();
-        let parsed = parse_legacy_transaction(&tx).unwrap();
+        let parsed = parse_legacy_transaction(&unsigned_tx).unwrap();
         assert_eq!(parsed.num_required_signatures, 1);
         assert_eq!(parsed.num_readonly_signed_accounts, 0);
         assert_eq!(parsed.num_readonly_unsigned_accounts, 1);
@@ -1646,10 +2243,61 @@ mod tests {
         assert_eq!(parsed.instructions[0].accounts, vec![1, 0]);
         assert_eq!(parsed.instructions[0].data, ix_false);
 
-        let tx_b64 = B64_STD.encode(&tx);
+        // Unsigned tx fails signature check
+        assert!(validate_set_event_active_tx(
+            &B64_STD.encode(&unsigned_tx),
+            &program_id,
+            &event_pda,
+            &organizer,
+            false
+        )
+        .is_err());
 
-        // Valid tx passes
+        let signed_tx = sign_single_signer_legacy_tx(&unsigned_tx, &organizer_sk);
+        let tx_b64 = B64_STD.encode(&signed_tx);
+
+        // Valid signed tx passes
         validate_set_event_active_tx(&tx_b64, &program_id, &event_pda, &organizer, false).unwrap();
+
+        // Prepended ComputeBudget ix passes
+        let compute_budget_id = decode_pubkey(COMPUTE_BUDGET_PROGRAM_ID_STR).unwrap();
+        let system_id = decode_pubkey(SYSTEM_PROGRAM_ID_STR).unwrap();
+        let cb_set_tx = build_custom_signed_tx(
+            &organizer_sk,
+            &[event_pda],
+            &[program_id, compute_budget_id],
+            &[
+                (3, vec![], vec![2, 0x20, 0x4e, 0, 0]),
+                (2, vec![1, 0], ix_false.clone()),
+            ],
+        );
+        validate_set_event_active_tx(
+            &B64_STD.encode(&cb_set_tx),
+            &program_id,
+            &event_pda,
+            &organizer,
+            false,
+        )
+        .unwrap();
+
+        // Extra bundled instruction fails
+        let extra_set_tx = build_custom_signed_tx(
+            &organizer_sk,
+            &[event_pda],
+            &[program_id, system_id],
+            &[
+                (2, vec![1, 0], ix_false),
+                (3, vec![0, 1], vec![2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+            ],
+        );
+        assert!(validate_set_event_active_tx(
+            &B64_STD.encode(&extra_set_tx),
+            &program_id,
+            &event_pda,
+            &organizer,
+            false
+        )
+        .is_err());
 
         // Wrong expected is_active flag must fail
         assert!(
@@ -1687,8 +2335,8 @@ mod tests {
         )
         .is_err());
 
-        // Tampered instruction bool byte must fail
-        let mut tampered_tx = tx.clone();
+        // Tampered instruction bool byte must fail (both data & signature mismatch)
+        let mut tampered_tx = signed_tx.clone();
         let last = tampered_tx.len() - 1;
         tampered_tx[last] = 1;
         assert!(validate_set_event_active_tx(
@@ -1701,7 +2349,7 @@ mod tests {
         .is_err());
 
         // Versioned v0 tx must fail
-        let mut v0_tx = tx.clone();
+        let mut v0_tx = signed_tx.clone();
         v0_tx[1 + 64] = 0x80;
         assert!(validate_set_event_active_tx(
             &B64_STD.encode(&v0_tx),

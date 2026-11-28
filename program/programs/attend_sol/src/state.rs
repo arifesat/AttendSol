@@ -22,6 +22,13 @@ pub struct AttendanceRecord {
     pub bump: u8,
 }
 
+#[account]
+#[derive(InitSpace)]
+pub struct UsedNonce {
+    pub expires_at: i64,
+    pub bump: u8,
+}
+
 #[event]
 pub struct AttendanceRecorded {
     pub event: Pubkey,

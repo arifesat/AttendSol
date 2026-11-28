@@ -3,8 +3,9 @@ wifi_ssid = "YOUR_WIFI_SSID"
 wifi_pass = "YOUR_WIFI_PASSWORD"
 # Public HTTPS tunnel URL (e.g. https://xxxx.trycloudflare.com) or local LAN URL (http://192.168.1.50:3000)
 server_url = "http://192.168.1.50:3000"
-# Must match the on-chain EventAccount event_id (1..=32 ASCII chars, no ':')
-event_id = "d3p26"
+# Optional: active events are fetched dynamically from /api/esp-poll.
+# Omit or leave empty unless documenting a default on-chain event_id (1..=32 ASCII chars, no ':').
+# event_id = "d3p26"
 # 32-byte (64 hex chars) Ed25519 private seed unique to this ESP32-S3 device.
 # Generate with: python -c "import secrets; print(secrets.token_hex(32))"
 device_seed_hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"

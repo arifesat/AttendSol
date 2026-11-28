@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0f17" />
   <title>AttendSol — Hardware-Signed Check-In</title>
-  <script src="https://unpkg.com/@solana/web3.js@1.98.0/lib/index.iife.min.js"
-          onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@solana/web3.js@1.98.0/lib/index.iife.min.js';document.head.appendChild(s);"></script>
+  <script src="/static/solana-web3.iife.min.js"></script>
   <style>
     :root {
       --bg: #070b12;
@@ -1242,9 +1241,43 @@
     window.addEventListener('load', refreshWalletAvailability);
     setTimeout(refreshWalletAvailability, 600);
 
+    let clockOffset = 0; // server_time - local client epoch seconds
+
+    async function syncServerClock() {
+      try {
+        const t0 = Date.now();
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await parseJsonSafe(res);
+        if (typeof data.server_time === 'number' && Number.isFinite(data.server_time)) {
+          const t1 = Date.now();
+          const localMid = Math.floor((t0 + t1) / 2000);
+          clockOffset = data.server_time - localMid;
+          if (
+            payloadValid &&
+            !qrClaimed &&
+            !isSubmitting &&
+            !qrConflict &&
+            btnCheckIn.dataset.done !== '1' &&
+            btnCheckIn.disabled &&
+            getRemainingSeconds() > 0
+          ) {
+            btnCheckIn.disabled = false;
+            resetStepper();
+            if (statusBox.classList.contains('err')) {
+              setStatus('', '');
+            }
+          }
+          updateTimer();
+        }
+      } catch (_) {
+        // Fall back to local device clock if /api/health is unreachable.
+      }
+    }
+
     function getRemainingSeconds() {
       if (!Number.isFinite(ts) || ts <= 0) return 0;
-      const now = Math.floor(Date.now() / 1000);
+      const now = Math.floor(Date.now() / 1000) + clockOffset;
       return Math.max(0, MAX_AGE - (now - ts));
     }
 
@@ -1295,10 +1328,18 @@
       if (left === 0 && !isSubmitting) {
         btnCheckIn.disabled = true;
         setStepState(1, 'error');
-        setStatus('err', 'QR scan window (15s) expired. Please scan the refreshed QR on the ESP32-S3 display.');
+        if (!detectProvider()) {
+          setStatus(
+            'err',
+            'QR scan window (15s) expired. Native camera browsers can take several seconds to launch a wallet &mdash; for the fastest check-in, scan the refreshed ESP32-S3 QR directly inside Phantom or Solflare&rsquo;s built-in QR scanner.'
+          );
+        } else {
+          setStatus('err', 'QR scan window (15s) expired. Please scan the refreshed QR on the ESP32-S3 display.');
+        }
       }
     }
 
+    syncServerClock();
     updateTimer();
     setInterval(updateTimer, 500);
 
@@ -1392,7 +1433,7 @@
         updateTimer();
 
         if (!window.solanaWeb3) {
-          throw new Error('Failed to load @solana/web3.js from CDN. Check internet connection.');
+          throw new Error('Failed to load local @solana/web3.js bundle. Refresh the page and try again.');
         }
 
         setStepState(1, 'completed');

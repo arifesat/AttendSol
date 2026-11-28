@@ -1,21 +1,26 @@
 use anyhow::{anyhow, Result};
 use embedded_svc::http::client::Client as HttpClient;
+use embedded_svc::io::Write;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::modem::Modem;
 use esp_idf_svc::http::client::{Configuration as HttpConfig, EspHttpConnection};
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sntp::{EspSntp, SyncStatus};
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn default_true() -> bool {
-    true
+#[derive(Debug, Clone, Serialize)]
+pub struct QrReportPayload {
+    pub e: String,
+    pub t: i64,
+    pub n: u64,
+    pub s: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PollState {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub active: bool,
     #[serde(default)]
     pub event_id: String,
@@ -183,12 +188,47 @@ pub fn poll_server(server_url: &str) -> Result<PollState> {
         if n == 0 {
             break;
         }
-        body.extend_from_slice(&buf[..n]);
-        if body.len() > 2048 {
-            break;
+        if body.len().saturating_add(n) > 2048 {
+            return Err(anyhow!("esp-poll response exceeded 2048 bytes"));
         }
+        body.extend_from_slice(&buf[..n]);
     }
 
     let parsed: PollState = serde_json::from_slice(&body)?;
     Ok(parsed)
+}
+
+/// Push the hardware-signed QR payload (`{ e, t, n, s }`) to `POST <server_url>/api/esp-qr`
+/// so authenticated admins can mirror it on the console while the private key stays on-device.
+pub fn report_qr(server_url: &str, payload: &QrReportPayload) -> Result<()> {
+    let base = server_url.trim_end_matches('/');
+    let url = format!("{base}/api/esp-qr");
+    let body = serde_json::to_vec(payload)?;
+    let content_len = body.len().to_string();
+
+    let http_cfg = HttpConfig {
+        timeout: Some(Duration::from_secs(5)),
+        crt_bundle_attach: Some(esp_idf_svc::sys::esp_crt_bundle_attach),
+        ..Default::default()
+    };
+    let conn = EspHttpConnection::new(&http_cfg)?;
+    let mut client = HttpClient::wrap(conn);
+
+    let headers = [
+        ("content-type", "application/json"),
+        ("content-length", content_len.as_str()),
+    ];
+    let mut req = client.post(&url, &headers)?;
+    req.write_all(&body)?;
+    req.flush()?;
+
+    let mut resp = req.submit()?;
+    let status = resp.status();
+    let mut drain = [0u8; 256];
+    while resp.read(&mut drain).unwrap_or(0) > 0 {}
+
+    if status != 200 {
+        return Err(anyhow!("esp-qr returned HTTP {status}"));
+    }
+    Ok(())
 }

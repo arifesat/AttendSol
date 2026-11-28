@@ -1,16 +1,17 @@
+use attend_sol_server::http::{
+    build_app_router, build_cors_layer, validate_required_pubkey_env, RateLimiter,
+    DEFAULT_RATE_LIMIT_MAX_REQUESTS, DEFAULT_RATE_LIMIT_WINDOW,
+};
 use attend_sol_server::routes::{
-    self, attendee_entries_from_chain, load_persisted_active_event, parse_admin_pubkeys,
+    attendee_entries_from_chain, load_persisted_active_event, parse_admin_pubkeys,
     resolve_active_event_path, ActiveEvent, ActiveEventState, AppState, LoadedActiveEvent,
 };
 use attend_sol_server::solana::{decode_pubkey, derive_event_pda, encode_pubkey, SolanaRpcClient};
-use axum::routing::{get, post};
-use axum::Router;
 use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tower_http::cors::{Any, CorsLayer};
 
 fn env_or(key: &str, default: &str) -> String {
     env::var(key)
@@ -31,20 +32,41 @@ async fn main() {
         .init();
 
     let rpc_url = env_or("SOLANA_RPC_URL", "https://api.devnet.solana.com");
-    let program_id_str = env_or("PROGRAM_ID", "11111111111111111111111111111111");
+    let program_id =
+        validate_required_pubkey_env("PROGRAM_ID", env::var("PROGRAM_ID").ok().as_deref())
+            .expect("invalid PROGRAM_ID configuration");
+    let device_pubkey =
+        validate_required_pubkey_env("DEVICE_PUBKEY", env::var("DEVICE_PUBKEY").ok().as_deref())
+            .expect("invalid DEVICE_PUBKEY configuration");
+
     let organizer_str = env_or("ORGANIZER_PUBKEY", "11111111111111111111111111111111");
     let admin_pubkeys_str = env::var("ADMIN_PUBKEYS").unwrap_or_default();
-    let device_str = env_or("DEVICE_PUBKEY", "11111111111111111111111111111111");
     let env_event_id = env_or("EVENT_ID", "d3p26");
     let cluster = env_or("SOLANA_CLUSTER", "devnet");
+    let public_base_url = env::var("PUBLIC_BASE_URL")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty());
     let host = env_or("HOST", "0.0.0.0");
     let port: u16 = env_or("PORT", "3000")
         .parse()
         .expect("PORT must be a valid u16");
 
-    let program_id = decode_pubkey(&program_id_str).expect("invalid PROGRAM_ID");
+    let allowed_origins = env::var("ALLOWED_ORIGINS").ok();
+    let cors = build_cors_layer(allowed_origins.as_deref()).expect("invalid ALLOWED_ORIGINS");
+
+    let rate_limit_per_min: usize = env::var("RATE_LIMIT_PER_MIN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| {
+            v.trim()
+                .parse::<usize>()
+                .expect("RATE_LIMIT_PER_MIN must be a positive integer")
+        })
+        .unwrap_or(DEFAULT_RATE_LIMIT_MAX_REQUESTS);
+    let rate_limiter = RateLimiter::new(rate_limit_per_min, DEFAULT_RATE_LIMIT_WINDOW);
+
     let env_organizer_pubkey = decode_pubkey(&organizer_str).expect("invalid ORGANIZER_PUBKEY");
-    let device_pubkey = decode_pubkey(&device_str).expect("invalid DEVICE_PUBKEY");
     let admin_pubkeys =
         parse_admin_pubkeys(&admin_pubkeys_str, env_organizer_pubkey).expect("invalid ADMIN_PUBKEYS");
 
@@ -158,39 +180,20 @@ async fn main() {
         device_pubkey,
         admin_pubkeys,
         cluster,
+        public_base_url,
         active_event_path,
         active: RwLock::new(ActiveEventState {
             current: initial_current,
             tx_sigs,
             claimed_nonces: HashMap::new(),
+            used_admin_sigs: HashMap::new(),
+            latest_qr: None,
+            admin_sessions: HashMap::new(),
             rotate_seq: 0,
         }),
     });
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
-    let app = Router::new()
-        .route("/", get(routes::index_page))
-        .route("/a", get(routes::attend_page))
-        .route("/attend", get(routes::attend_page))
-        .route("/api/health", get(routes::health))
-        .route("/api/info", get(routes::info))
-        .route("/api/esp-poll", get(routes::esp_poll))
-        .route("/api/prepare", post(routes::prepare_attendance))
-        .route("/api/submit", post(routes::submit_attendance))
-        .route("/api/events", get(routes::list_events))
-        .route("/api/events/{event_pda}/attendees", get(routes::event_attendees))
-        .route("/api/events/prepare", post(routes::prepare_event))
-        .route("/api/events/create", post(routes::create_event))
-        .route("/api/events/activate", post(routes::activate_event))
-        .route("/api/events/end/prepare", post(routes::prepare_end_event))
-        .route("/api/events/end", post(routes::end_event))
-        .route("/api/events/stop", post(routes::stop_event))
-        .layer(cors)
-        .with_state(state);
+    let app = build_app_router(state, cors, rate_limiter);
 
     let addr: SocketAddr = format!("{host}:{port}")
         .parse()
@@ -202,13 +205,17 @@ async fn main() {
         event_id = %startup_event_id,
         event_pda = %startup_event_pda,
         device_pubkey = %encode_pubkey(&device_pubkey),
+        rate_limit_per_min = rate_limit_per_min,
         "AttendSol server started"
     );
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind TCP listener");
-    axum::serve(listener, app)
-        .await
-        .expect("axum server error");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .expect("axum server error");
 }

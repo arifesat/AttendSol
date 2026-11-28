@@ -25,6 +25,9 @@ pub const SCREEN_H: i32 = 240;
 const QR_AREA_H: i32 = 208;
 const STATUS_BAR_Y: i32 = QR_AREA_H;
 const STATUS_BAR_H: i32 = SCREEN_H - QR_AREA_H;
+/// Display-only timezone offset for the Standby HUD clock (UTC+3).
+/// All cryptographic QR timestamps remain standard UTC Unix epoch seconds.
+const DISPLAY_TZ_OFFSET_SECS: i64 = 3 * 3600;
 
 // Solana-themed HUD palette (RGB565: R 0..31, G 0..63, B 0..31)
 const BG_MIDNIGHT: Rgb565 = Rgb565::new(1, 2, 5);
@@ -237,7 +240,7 @@ impl<'a> AttendanceDisplay<'a> {
     }
 
     /// Draw the full-screen static Solana HUD Standby screen once when entering Standby.
-    /// Dynamic zones (top-right pulsing indicator and bottom-right UTC clock) are updated
+    /// Dynamic zones (top-right pulsing indicator and bottom-right UTC+3 clock) are updated
     /// flicker-free at 1Hz by `draw_standby_tick`.
     pub fn draw_standby_static(&mut self, device_short: &str) -> Result<()> {
         self.display
@@ -385,7 +388,7 @@ impl<'a> AttendanceDisplay<'a> {
 
     /// Fast 1Hz flicker-free update of only the two dynamic Standby zones:
     /// 1) Top-right pulsing status dot inside the STANDBY pill.
-    /// 2) Bottom-right online/offline indicator dot + live UTC clock (`HH:MM:SS`).
+    /// 2) Bottom-right online/offline indicator dot + live UTC+3 clock (`HH:MM:SS`).
     pub fn draw_standby_tick(
         &mut self,
         unix_ts: i64,
@@ -404,14 +407,14 @@ impl<'a> AttendanceDisplay<'a> {
             .draw(&mut self.display)
             .map_err(|e| anyhow!("standby pulse dot failed: {e:?}"))?;
 
-        // Zone 2: bottom-right online/offline dot (x=166..172, y=211..217) + UTC clock (x=178..226)
+        // Zone 2: bottom-right online/offline dot (x=166..172, y=211..217) + UTC+3 clock (x=178..226)
         let net_dot_color = if online { SOL_MINT } else { AMBER_BRIGHT };
         Circle::new(Point::new(166, 211), 6)
             .into_styled(PrimitiveStyle::with_fill(net_dot_color))
             .draw(&mut self.display)
             .map_err(|e| anyhow!("standby net dot failed: {e:?}"))?;
 
-        let secs_of_day = unix_ts.rem_euclid(86_400);
+        let secs_of_day = (unix_ts + DISPLAY_TZ_OFFSET_SECS).rem_euclid(86_400);
         let hours = secs_of_day / 3600;
         let mins = (secs_of_day % 3600) / 60;
         let secs = secs_of_day % 60;

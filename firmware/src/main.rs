@@ -6,13 +6,14 @@ use anyhow::Result;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::crypto::{random_nonce, DeviceSigner};
 use crate::display::AttendanceDisplay;
 use crate::net::{
-    connect_wifi, ensure_wifi_connected, init_sntp_and_wait, poll_server, SharedPollState,
+    connect_wifi, ensure_wifi_connected, init_sntp_and_wait, poll_server, report_qr,
+    QrReportPayload, SharedPollState,
 };
 
 const WIFI_SSID: &str = env!("ATTEND_WIFI_SSID");
@@ -77,12 +78,24 @@ fn main() -> Result<()> {
 
 fn run_app() -> Result<()> {
     let signer = DeviceSigner::from_seed_hex(DEVICE_SEED_HEX)?;
+    let event_id_display = if EVENT_ID.is_empty() {
+        "<dynamic via /api/esp-poll>"
+    } else {
+        EVENT_ID
+    };
     log::info!("==================================================");
     log::info!("AttendSol ESP32-S3 Proof-of-Attendance Terminal");
-    log::info!("EVENT_ID            : {}", EVENT_ID);
+    log::info!("SERVER_URL          : {}", SERVER_URL);
+    log::info!("EVENT_ID            : {}", event_id_display);
     log::info!("DEVICE_PUBKEY (b58) : {}", signer.pubkey_base58());
     log::info!("DEVICE_PUBKEY (hex) : {}", signer.pubkey_hex());
     log::info!("==================================================");
+    if SERVER_URL.trim().to_ascii_lowercase().starts_with("http://") {
+        log::warn!(
+            "SERVER_URL uses unencrypted http:// ({}); use https:// outside trusted LAN development",
+            SERVER_URL
+        );
+    }
 
     let peripherals = Peripherals::take()?;
     let sysloop = EspSystemEventLoop::take()?;
@@ -132,8 +145,11 @@ fn run_app() -> Result<()> {
 
     let shared_poll = Arc::new(Mutex::new(initial_state));
     let poll_target = Arc::clone(&shared_poll);
+    let pending_qr: Arc<(Mutex<Option<QrReportPayload>>, Condvar)> =
+        Arc::new((Mutex::new(None), Condvar::new()));
+    let qr_worker = Arc::clone(&pending_qr);
 
-    // Run HTTP polling and Wi-Fi reconnect checks on a dedicated background thread
+    // Run HTTP polling, QR reporting, and Wi-Fi reconnect checks on a dedicated background thread
     // so TLS handshakes never stutter the 1s status bar countdown or 12s QR rotation.
     // Moving `wifi` into this long-lived thread also keeps the Wi-Fi driver alive forever.
     std::thread::Builder::new()
@@ -142,8 +158,35 @@ fn run_app() -> Result<()> {
         .spawn(move || {
             let mut wifi = wifi;
             let mut consecutive_failures: u32 = 0;
+            let mut last_poll_at = Instant::now();
             loop {
-                std::thread::sleep(Duration::from_secs(POLL_INTERVAL_SECS));
+                let pending_payload = {
+                    let (lock, cvar) = &*qr_worker;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.is_none() {
+                        let wait_for = Duration::from_secs(POLL_INTERVAL_SECS)
+                            .saturating_sub(last_poll_at.elapsed());
+                        if !wait_for.is_zero() {
+                            let (g, _) = cvar
+                                .wait_timeout(guard, wait_for)
+                                .unwrap_or_else(|e| e.into_inner());
+                            guard = g;
+                        }
+                    }
+                    guard.take()
+                };
+
+                if let Some(qr_payload) = pending_payload {
+                    if let Err(e) = report_qr(SERVER_URL, &qr_payload) {
+                        log::warn!("QR report skipped: {e}");
+                    }
+                }
+
+                if last_poll_at.elapsed() < Duration::from_secs(POLL_INTERVAL_SECS) {
+                    continue;
+                }
+                last_poll_at = Instant::now();
+
                 match poll_server(SERVER_URL) {
                     Ok(state) => {
                         consecutive_failures = 0;
@@ -262,6 +305,18 @@ fn run_app() -> Result<()> {
                 log::info!("Rotating QR (len={}): {}", url.len(), url);
                 if let Err(e) = display.draw_qr(&url) {
                     log::error!("Failed to draw QR: {e:?}");
+                }
+                {
+                    let (lock, cvar) = &*pending_qr;
+                    if let Ok(mut guard) = lock.lock() {
+                        *guard = Some(QrReportPayload {
+                            e: current_event_id.clone(),
+                            t: ts,
+                            n: nonce,
+                            s: sig_b64url,
+                        });
+                        cvar.notify_one();
+                    }
                 }
                 last_qr_at = Some(Instant::now());
             }
